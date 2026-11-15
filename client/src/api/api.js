@@ -126,6 +126,7 @@ API.interceptors.response.use(
       }
 
       isRefreshing = true;
+      let refreshSessionMissing = false;
 
       try {
         console.log('🔄 Attempting silent token refresh...');
@@ -153,11 +154,16 @@ API.interceptors.response.use(
           
           return API(original);
         } else {
-          throw new Error('Refresh response missing token');
+          if (res.data?.authenticated === false) {
+            refreshSessionMissing = true;
+          }
+          throw new Error(res.data?.message || 'Refresh response missing token');
         }
       } catch (refreshError) {
         isRefreshing = false;
-        const isDefinitiveAuthFailure = refreshError.response?.status === 401 || refreshError.response?.status === 403;
+        const isDefinitiveAuthFailure = refreshSessionMissing ||
+          refreshError.response?.status === 401 ||
+          refreshError.response?.status === 403;
         const hadActiveSession = Boolean(tokenStore.get());
         const isAdminRoute = typeof window !== 'undefined' && (window.location.pathname.startsWith('/admin') || (original.url && original.url.includes('/admin')));
         const authScope = isAdminRoute ? 'admin' : 'customer';

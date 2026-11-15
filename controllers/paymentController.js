@@ -37,6 +37,7 @@ export const processMpesaPayment = asyncHandler(async (req, res) => {
 
     // 4. Update the order's transactionId to CheckoutRequestID (so webhook can link it!)
     order.transactionId = checkoutRequestId;
+    order.paymentStatus = 'pending';
     order.orderEvents.push({
       status: 'PAYMENT_INITIATED',
       note: `M-Pesa STK Push triggered to ${phoneNumber}. CheckoutRequestID: ${checkoutRequestId}`,
@@ -75,6 +76,7 @@ export const processMpesaPayment = asyncHandler(async (req, res) => {
       console.log('🧪 [Sandbox Mode] Daraja credentials unavailable or rejected. Falling back to Sandbox STK Push.');
       const simCheckoutId = `ws_CO_SIM_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
       order.transactionId = simCheckoutId;
+      order.paymentStatus = 'pending';
       order.orderEvents.push({
         status: 'PAYMENT_INITIATED',
         note: `[SANDBOX SIMULATION] M-Pesa STK Push initiated to ${phoneNumber}. CheckoutRequestID: ${simCheckoutId}`,
@@ -220,10 +222,14 @@ export const checkMpesaPaymentStatus = asyncHandler(async (req, res) => {
             console.log(`✅ Self-Healed: Order ${order.orderNumber} successfully marked as PAID`);
             sendOrderConfirmationEmailHelper(order).catch(err => console.error('Error sending payment-triggered email:', err));
           }
-        } else if (['1032', '1037', '2001', '9002'].includes(response.ResultCode?.toString())) {
-          // Known cancellation/failure codes: 1032 (Canceled by user), 1037 (Timeout), 2001 (Wrong PIN)
+        } else if (response.ResultCode !== undefined && response.ResultCode !== '0' && response.ResultCode !== 0) {
+          // Any non-zero code is a failure/cancellation:
+          // 1 = Insufficient balance, 1032 = Cancelled by user, 1037 = Timeout, 2001 = Wrong PIN, etc.
           tx.status = 'FAILED';
           tx.rawResponse = { ...tx.rawResponse, queryResult: response };
+          if (!tx.metadata) tx.metadata = {};
+          tx.metadata.resultDesc = response.ResultDesc;
+          tx.metadata.resultCode = response.ResultCode;
           await tx.save();
 
           if (order.paymentStatus !== 'failed') {
@@ -234,7 +240,7 @@ export const checkMpesaPaymentStatus = asyncHandler(async (req, res) => {
               user: null
             });
             await order.save();
-            console.log(`❌ Order ${order.orderNumber} updated to FAILED based on JIT query`);
+            console.log(`❌ Order ${order.orderNumber} updated to FAILED based on JIT query: ${response.ResultDesc}`);
           }
         }
       } catch (queryErr) {
@@ -243,9 +249,21 @@ export const checkMpesaPaymentStatus = asyncHandler(async (req, res) => {
     }
   }
 
+  // Extract human-friendly failure reason
+  const failureReason = tx.metadata?.resultDesc
+    || tx.rawResponse?.queryResult?.ResultDesc
+    || tx.rawResponse?.Body?.stkCallback?.ResultDesc
+    || (tx.status === 'FAILED' ? 'Transaction was cancelled or declined by M-Pesa.' : undefined);
+
+  const resultCode = tx.metadata?.resultCode
+    ?? tx.rawResponse?.queryResult?.ResultCode
+    ?? tx.rawResponse?.Body?.stkCallback?.ResultCode;
+
   res.json({
     success: true,
     status: tx.status,
+    message: failureReason,
+    resultCode: resultCode !== undefined ? String(resultCode) : undefined,
     paymentStatus: order.paymentStatus,
     orderId: order._id,
     orderNumber: order.orderNumber

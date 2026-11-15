@@ -5,15 +5,55 @@ import {
     FaCheckCircle,
     FaTimesCircle,
     FaCreditCard,
-    FaLock,
     FaRedo,
-    FaExclamationTriangle,
-    FaMobileAlt,
-    FaShieldAlt,
-    FaCopy,
-    FaCheck
+    FaMobileAlt
 } from 'react-icons/fa';
 import './PaymentProcessingModal.css';
+
+/**
+ * Concise, clean categorization of M-Pesa outcomes
+ */
+const getFailureDetails = (resultCode, rawMessage = '', amount = 0) => {
+    const code = String(resultCode ?? '').trim();
+    const desc = String(rawMessage ?? '').toLowerCase();
+    const formattedAmount = Number(amount || 0).toLocaleString(undefined, {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+    });
+
+    if (code === '1' || desc.includes('insufficient') || desc.includes('balance')) {
+        return {
+            title: 'Insufficient Balance',
+            message: `Your M-Pesa balance is less than KSh ${formattedAmount}. Please top up and retry.`
+        };
+    }
+
+    if (code === '2001' || desc.includes('pin') || desc.includes('authentication')) {
+        return {
+            title: 'Incorrect PIN',
+            message: 'Wrong PIN entered on your phone. Tap retry to get a fresh prompt.'
+        };
+    }
+
+    if (code === '1032' || desc.includes('cancel') || desc.includes('dismiss') || desc.includes('declined')) {
+        return {
+            title: 'Prompt Cancelled',
+            message: 'Payment was cancelled on your phone.'
+        };
+    }
+
+    if (code === '1037' || desc.includes('timeout') || desc.includes('timed out') || desc.includes('unreachable')) {
+        return {
+            title: 'Prompt Timed Out',
+            message: 'Keep your phone unlocked and tap retry.'
+        };
+    }
+
+    return {
+        title: 'Payment Failed',
+        message: rawMessage || 'Could not complete payment. Please retry.'
+    };
+};
 
 const PaymentProcessingModal = ({
     isOpen,
@@ -26,19 +66,21 @@ const PaymentProcessingModal = ({
     onFailure,
     onCancel
 }) => {
-    const { token } = useContext(AppContext);
+    const { token, publicSettings } = useContext(AppContext);
     const [status, setStatus] = useState('processing'); // 'processing' | 'success' | 'failed' | 'retrying'
-    const [message, setMessage] = useState('');
+    const [failureDetails, setFailureDetails] = useState(null);
     const [transactionId, setTransactionId] = useState('');
-    const [copied, setCopied] = useState(false);
+    const [activePhone, setActivePhone] = useState(phone || '');
+    const [showPhoneEditor, setShowPhoneEditor] = useState(false);
+    const [tempPhone, setTempPhone] = useState(phone || '');
     const pollIntervalRef = useRef(null);
 
-    const handleCopyRef = () => {
-        if (!transactionId) return;
-        navigator.clipboard.writeText(transactionId);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-    };
+    useEffect(() => {
+        if (phone) {
+            setActivePhone(phone);
+            setTempPhone(phone);
+        }
+    }, [phone]);
 
     const clearActiveInterval = () => {
         if (pollIntervalRef.current) {
@@ -51,16 +93,19 @@ const PaymentProcessingModal = ({
         if (!isOpen) {
             clearActiveInterval();
             setStatus('processing');
-            setMessage('');
+            setFailureDetails(null);
             setTransactionId('');
+            setShowPhoneEditor(false);
             return;
         }
 
+        const phoneToUse = activePhone || phone;
+
         if (paymentMethod === 'mpesa') {
-            if (orderId && phone && phone !== '0700000000') {
-                triggerRealMpesaPayment();
+            if (orderId && phoneToUse && phoneToUse !== '0700000000') {
+                triggerRealMpesaPayment(phoneToUse);
             } else {
-                simulateMpesaPayment();
+                simulateMpesaPayment(phoneToUse);
             }
         } else if (paymentMethod === 'card') {
             simulateCardPayment();
@@ -69,10 +114,11 @@ const PaymentProcessingModal = ({
         return () => clearActiveInterval();
     }, [isOpen, paymentMethod, orderId]);
 
-    const triggerRealMpesaPayment = async () => {
+    const triggerRealMpesaPayment = async (phoneToUse = activePhone) => {
         clearActiveInterval();
         setStatus('processing');
-        setMessage(`Sending Secure STK Push prompt to ${phone}...`);
+        setFailureDetails(null);
+        setShowPhoneEditor(false);
 
         try {
             const response = await fetch('/api/payments/mpesa/stk', {
@@ -81,54 +127,47 @@ const PaymentProcessingModal = ({
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${token}`
                 },
-                body: JSON.stringify({ orderId, phoneNumber: phone })
+                body: JSON.stringify({ orderId, phoneNumber: phoneToUse })
             });
 
             const result = await response.json();
 
             if (response.status === 202 && result.retrying) {
                 setStatus('retrying');
-                setMessage(result.message || 'M-Pesa gateway is currently busy. Your request is queued and will retry automatically.');
                 return;
             }
 
             if (!result.success) {
-                throw new Error(result.message || 'Failed to initiate M-Pesa STK Push');
+                throw new Error(result.message || 'Payment initiation failed');
             }
 
-            const { checkoutRequestId } = result;
-            setTransactionId(checkoutRequestId);
-            setMessage('Awaiting M-Pesa PIN authorization on your phone...');
-
-            // Start polling
-            pollPaymentStatus(checkoutRequestId);
+            setTransactionId(result.checkoutRequestId || '');
+            pollPaymentStatus(result.checkoutRequestId);
 
         } catch (error) {
+            const details = getFailureDetails(null, error.message, amount);
             setStatus('failed');
-            setMessage(error.message || 'M-Pesa payment initiation failed');
-            // Modal STAYS OPEN so user can review error and tap Retry
+            setFailureDetails(details);
         }
     };
 
     const pollPaymentStatus = (checkoutRequestId) => {
         clearActiveInterval();
         let attempts = 0;
-        const maxAttempts = 24; // 24 attempts * 3s = 72s
+        const maxAttempts = 24; // 72s total
 
         pollIntervalRef.current = setInterval(async () => {
             attempts++;
             if (attempts > maxAttempts) {
                 clearActiveInterval();
                 setStatus('failed');
-                setMessage('Payment request timed out. Please ensure your phone is unlocked and try again.');
+                setFailureDetails(getFailureDetails('1037', 'Prompt timed out', amount));
                 return;
             }
 
             try {
                 const response = await fetch(`/api/payments/mpesa/status/${checkoutRequestId}`, {
-                    headers: {
-                        'Authorization': `Bearer ${token}`
-                    }
+                    headers: { 'Authorization': `Bearer ${token}` }
                 });
 
                 const result = await response.json();
@@ -136,15 +175,13 @@ const PaymentProcessingModal = ({
                     if (result.status === 'SUCCESS') {
                         clearActiveInterval();
                         setStatus('success');
-                        setMessage('Payment Confirmed Successfully! Asante.');
                         setTimeout(() => {
-                            onSuccess({ transactionId: checkoutRequestId, method: 'mpesa' });
-                        }, 1200);
+                            onSuccess?.({ transactionId: checkoutRequestId, method: 'mpesa' });
+                        }, 1000);
                     } else if (result.status === 'FAILED') {
                         clearActiveInterval();
                         setStatus('failed');
-                        setMessage(result.message || 'M-Pesa transaction was cancelled or failed.');
-                        // Modal STAYS OPEN so user can review error and tap Retry
+                        setFailureDetails(getFailureDetails(result.resultCode, result.message, amount));
                     }
                 }
             } catch (err) {
@@ -153,23 +190,19 @@ const PaymentProcessingModal = ({
         }, 3000);
     };
 
-    const simulateMpesaPayment = async () => {
+    const simulateMpesaPayment = async (phoneToUse = activePhone) => {
         clearActiveInterval();
         setStatus('processing');
-        setMessage(`Sending STK Push prompt to ${phone}...`);
+        setFailureDetails(null);
+        setShowPhoneEditor(false);
 
-        await new Promise(resolve => setTimeout(resolve, 1400));
-        setMessage('Awaiting M-Pesa PIN authorization...');
+        await new Promise(resolve => setTimeout(resolve, 2200));
 
-        await new Promise(resolve => setTimeout(resolve, 1800));
-
-        // High success rate in simulation mode
         const isSuccess = Math.random() > 0.15;
 
         if (isSuccess) {
             const txId = `WS_CO_${Date.now()}`;
             try {
-                // Settle payment in backend so order is recorded as paid
                 if (orderNumber) {
                     await fetch('/api/payments/mpesa/callback', {
                         method: 'POST',
@@ -182,45 +215,36 @@ const PaymentProcessingModal = ({
                         })
                     });
                 }
-            } catch (notifyErr) {
-                console.warn('Backend payment confirmation error:', notifyErr);
-            }
+            } catch (_) {}
             setTransactionId(txId);
             setStatus('success');
-            setMessage('Payment Authorized Successfully!');
             setTimeout(() => {
-                onSuccess({ transactionId: txId, method: 'mpesa' });
-            }, 1200);
+                onSuccess?.({ transactionId: txId, method: 'mpesa' });
+            }, 1000);
         } else {
-            const reasons = [
-                'Incorrect PIN entered on your phone',
-                'Transaction cancelled on phone',
-                'Insufficient funds in your M-Pesa wallet',
-                'Transaction timed out without PIN entry'
+            const mockFailures = [
+                { code: '1', desc: 'Insufficient funds' },
+                { code: '2001', desc: 'Wrong PIN' },
+                { code: '1032', desc: 'Cancelled by user' },
+                { code: '1037', desc: 'Prompt timed out' }
             ];
-            const reason = reasons[Math.floor(Math.random() * reasons.length)];
+            const chosen = mockFailures[Math.floor(Math.random() * mockFailures.length)];
             setStatus('failed');
-            setMessage(reason);
-            // STAYS OPEN so user can retry or change method
+            setFailureDetails(getFailureDetails(chosen.code, chosen.desc, amount));
         }
     };
 
     const simulateCardPayment = async () => {
         clearActiveInterval();
         setStatus('processing');
-        setMessage('Authorizing payment with bank gateway...');
+        setFailureDetails(null);
 
-        await new Promise(resolve => setTimeout(resolve, 1800));
-        setMessage('Verifying 3D Secure authentication...');
+        await new Promise(resolve => setTimeout(resolve, 2000));
 
-        await new Promise(resolve => setTimeout(resolve, 1200));
-
-        const isSuccess = Math.random() > 0.08;
-
+        const isSuccess = Math.random() > 0.1;
         if (isSuccess) {
             let txId = `CRD_${Date.now()}`;
             try {
-                // Settle simulated card payment with backend
                 if (orderId) {
                     const payRes = await fetch('/api/payments/card', {
                         method: 'POST',
@@ -234,39 +258,30 @@ const PaymentProcessingModal = ({
                         })
                     });
                     const payData = await payRes.json();
-                    if (payData?.data?.transactionId) {
-                        txId = payData.data.transactionId;
-                    }
+                    if (payData?.data?.transactionId) txId = payData.data.transactionId;
                 }
-            } catch (notifyErr) {
-                console.warn('Backend card payment confirmation error:', notifyErr);
-            }
+            } catch (_) {}
             setTransactionId(txId);
             setStatus('success');
-            setMessage('Payment Processed Successfully!');
             setTimeout(() => {
-                onSuccess({ transactionId: txId, method: 'card' });
-            }, 1200);
+                onSuccess?.({ transactionId: txId, method: 'card' });
+            }, 1000);
         } else {
-            const reasons = [
-                'Card was declined by the issuing bank.',
-                'Incorrect CVV or expiry date provided.',
-                '3D Secure verification failed.',
-                'Daily card limit reached.'
-            ];
-            const reason = reasons[Math.floor(Math.random() * reasons.length)];
             setStatus('failed');
-            setMessage(reason);
-            // STAYS OPEN so user can retry or change method
+            setFailureDetails({
+                title: 'Card Declined',
+                message: 'Your card was declined by the bank. Please try another method.'
+            });
         }
     };
 
     const handleRetry = () => {
+        const targetPhone = activePhone || phone;
         if (paymentMethod === 'mpesa') {
-            if (orderId && phone && phone !== '0700000000') {
-                triggerRealMpesaPayment();
+            if (orderId && targetPhone && targetPhone !== '0700000000') {
+                triggerRealMpesaPayment(targetPhone);
             } else {
-                simulateMpesaPayment();
+                simulateMpesaPayment(targetPhone);
             }
         } else {
             simulateCardPayment();
@@ -275,10 +290,16 @@ const PaymentProcessingModal = ({
 
     const handleDifferentMethod = () => {
         clearActiveInterval();
-        if (onFailure) {
-            onFailure(message || 'Payment cancelled by user');
-        } else if (onCancel) {
-            onCancel();
+        if (onCancel) onCancel();
+        else if (onFailure) onFailure();
+    };
+
+    const handleSaveNewPhone = (e) => {
+        e?.preventDefault();
+        const clean = tempPhone.trim().replace(/[^0-9+]/g, '');
+        if (clean.length >= 9) {
+            setActivePhone(clean);
+            setShowPhoneEditor(false);
         }
     };
 
@@ -287,7 +308,7 @@ const PaymentProcessingModal = ({
     return (
         <div className="payment-modal-overlay">
             <div className={`payment-modal modern-theme ${status}`}>
-                {/* Status Glow Bar */}
+                {/* Glow accent */}
                 <div className={`modal-glow-bar ${status}`} />
 
                 <div className="payment-modal-content">
@@ -295,19 +316,21 @@ const PaymentProcessingModal = ({
                     <div className={`ppm-method-tag ${paymentMethod}`}>
                         {paymentMethod === 'mpesa' ? (
                             <>
-                                <span className="ppm-live-pulse" />
                                 <FaMobileAlt className="ppm-method-icon" />
-                                <span>M-Pesa Express • STK Push</span>
+                                <span>Lipa na M-Pesa</span>
+                                {publicSettings?.payment?.tillNumber && (
+                                    <span style={{ opacity: 0.85 }}>• Till {publicSettings.payment.tillNumber}</span>
+                                )}
                             </>
                         ) : (
                             <>
                                 <FaCreditCard className="ppm-method-icon" />
-                                <span>Secure Bank Gateway</span>
+                                <span>Card Gateway</span>
                             </>
                         )}
                     </div>
 
-                    {/* Modern Animated Visual Indicator */}
+                    {/* Visual Orb */}
                     <div className={`ppm-orb-container ${status}`}>
                         {status === 'processing' && (
                             <div className="ppm-spinner-assembly">
@@ -334,7 +357,7 @@ const PaymentProcessingModal = ({
                         )}
                     </div>
 
-                    {/* Amount Headline */}
+                    {/* Amount */}
                     <div className="ppm-amount-container">
                         <span className="ppm-curr-label">KSh</span>
                         <span className="ppm-curr-val">
@@ -342,85 +365,61 @@ const PaymentProcessingModal = ({
                         </span>
                     </div>
 
-                    {/* Status Feedback Message */}
-                    <div className={`ppm-status-message ${status}`}>
-                        {status === 'processing' && <span className="ppm-typing-dot" />}
-                        <p>{message || (paymentMethod === 'mpesa' ? 'Awaiting M-Pesa PIN authorization on your phone...' : 'Connecting to secure gateway...')}</p>
-                    </div>
-
-                    {/* Reference ID Chip */}
-                    {transactionId && (
-                        <div
-                            className="ppm-ref-chip"
-                            onClick={handleCopyRef}
-                            role="button"
-                            tabIndex={0}
-                            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleCopyRef(); }}
-                            title="Click to copy reference ID"
-                        >
-                            <span className="ppm-ref-label">REFERENCE ID</span>
-                            <div className="ppm-ref-value-wrap">
-                                <span className="ppm-ref-code">{transactionId}</span>
-                                <span className="ppm-ref-copy-btn">
-                                    {copied ? <span className="ppm-copy-success"><FaCheck /> Copied</span> : <FaCopy />}
-                                </span>
-                            </div>
+                    {/* 1. PROCESSING STATE: Clean & Direct */}
+                    {status === 'processing' && (
+                        <div className="ppm-clean-box">
+                            <p className="ppm-box-title">Enter your M-Pesa PIN</p>
+                            <p className="ppm-box-sub">
+                                Prompt sent to <strong>{activePhone}</strong>. Keep phone unlocked.
+                            </p>
                         </div>
                     )}
 
-                    {/* Modern Step Guidance (Awaiting PIN) */}
-                    {status === 'processing' && paymentMethod === 'mpesa' && (
-                        <div className="ppm-steps-sheet">
-                            <div className="ppm-step-row">
-                                <div className="ppm-step-badge">1</div>
-                                <div className="ppm-step-content">
-                                    <span className="ppm-step-title">Unlock your phone</span>
-                                    <span className="ppm-step-desc">Keep your screen on to receive the prompt</span>
-                                </div>
-                            </div>
-                            <div className="ppm-step-connector" />
-                            <div className="ppm-step-row">
-                                <div className="ppm-step-badge">2</div>
-                                <div className="ppm-step-content">
-                                    <span className="ppm-step-title">Enter M-Pesa PIN</span>
-                                    <span className="ppm-step-desc">Authorize the transaction on the popup</span>
-                                </div>
-                            </div>
-                            <div className="ppm-step-connector" />
-                            <div className="ppm-step-row">
-                                <div className="ppm-step-badge">3</div>
-                                <div className="ppm-step-content">
-                                    <span className="ppm-step-title">Automatic confirmation</span>
-                                    <span className="ppm-step-desc">Your payment verifies instantly on this screen</span>
-                                </div>
-                            </div>
+                    {/* 2. SUCCESS STATE */}
+                    {status === 'success' && (
+                        <div className="ppm-clean-box">
+                            <p className="ppm-box-title" style={{ color: '#166534' }}>Payment Confirmed!</p>
+                            <p className="ppm-box-sub">Preparing your highland coffee order. Asante.</p>
                         </div>
                     )}
 
-                    {/* Card Security Guarantee */}
-                    {status === 'processing' && paymentMethod === 'card' && (
-                        <div className="ppm-card-security-card">
-                            <FaShieldAlt className="ppm-shield-icon" />
-                            <div>
-                                <strong>256-bit Bank-Grade Encryption</strong>
-                                <span>Transactions are securely routed via PCI-DSS compliant gateways.</span>
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Failure Help Card */}
+                    {/* 3. FAILED STATE: Few words, zero repetition */}
                     {status === 'failed' && (
-                        <div className="ppm-failure-help-card">
-                            <div className="ppm-help-card-header">
-                                <FaExclamationTriangle />
-                                <span>POSSIBLE REASONS</span>
-                            </div>
-                            <ul className="ppm-reasons-list">
-                                <li>Incorrect PIN entered on your mobile phone</li>
-                                <li>Transaction was cancelled or dismissed on device</li>
-                                <li>Insufficient funds in your M-Pesa wallet</li>
-                                <li>Prompt timed out before authorization was completed</li>
-                            </ul>
+                        <div className="ppm-clean-fail-box">
+                            <h4 className="ppm-fail-title">{failureDetails?.title || 'Payment Failed'}</h4>
+                            <p className="ppm-fail-desc">{failureDetails?.message || 'Could not complete payment.'}</p>
+
+                            {paymentMethod === 'mpesa' && (
+                                <div className="ppm-fail-phone-line">
+                                    {!showPhoneEditor ? (
+                                        <>
+                                            <span>Sent to: <strong>{activePhone}</strong></span>
+                                            <button
+                                                type="button"
+                                                className="ppm-link-btn"
+                                                onClick={() => {
+                                                    setTempPhone(activePhone);
+                                                    setShowPhoneEditor(true);
+                                                }}
+                                            >
+                                                Change
+                                            </button>
+                                        </>
+                                    ) : (
+                                        <form className="ppm-mini-phone-form" onSubmit={handleSaveNewPhone}>
+                                            <input
+                                                type="tel"
+                                                value={tempPhone}
+                                                onChange={(e) => setTempPhone(e.target.value)}
+                                                placeholder="07XXXXXXXX"
+                                                autoFocus
+                                            />
+                                            <button type="submit" className="ppm-mini-btn save">Save</button>
+                                            <button type="button" className="ppm-mini-btn cancel" onClick={() => setShowPhoneEditor(false)}>✕</button>
+                                        </form>
+                                    )}
+                                </div>
+                            )}
                         </div>
                     )}
 
@@ -432,7 +431,7 @@ const PaymentProcessingModal = ({
                                 className="ppm-btn-ghost"
                                 onClick={handleDifferentMethod}
                             >
-                                Cancel & Choose Different Method
+                                Cancel Prompt
                             </button>
                         )}
 
@@ -444,18 +443,23 @@ const PaymentProcessingModal = ({
                                     onClick={handleRetry}
                                 >
                                     <FaRedo className="ppm-btn-icon" />
-                                    Retry {paymentMethod === 'mpesa' ? 'M-Pesa' : 'Payment'}
+                                    Retry STK Push
                                 </button>
                                 <button
                                     type="button"
                                     className="ppm-btn-secondary"
                                     onClick={handleDifferentMethod}
                                 >
-                                    Different Method
+                                    Change Method
                                 </button>
                             </div>
                         )}
                     </div>
+
+                    {/* Discreet transaction ref at the very bottom only */}
+                    {transactionId && (
+                        <span className="ppm-subtle-ref">Ref: {transactionId}</span>
+                    )}
                 </div>
             </div>
         </div>

@@ -1753,7 +1753,7 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                       <PayCard
                         icon={<FaMobileAlt color="#4caf50" />}
                         label="M-Pesa"
-                        description="Mobile money via Safaricom"
+                        description="Mobile money via Safaricom (Till & Paybill)"
                         checked={s.payment?.paymentMethods?.mpesa}
                         onChange={v => setNested('payment', 'paymentMethods', 'mpesa', v)}
                       />
@@ -1770,6 +1770,48 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                         description="Pay when order arrives"
                         checked={s.payment?.paymentMethods?.cashOnDelivery}
                         onChange={v => setNested('payment', 'paymentMethods', 'cashOnDelivery', v)}
+                      />
+                    </div>
+                  </Section>
+
+                  <Section title="M-Pesa Till &amp; Paybill Configuration" subtitle="Configure Lipa na M-Pesa Buy Goods Till for instant STK Push and Paybill details" icon={<FaMobileAlt />} accent="#10b981">
+                    <div className="st-grid-2">
+                      <Input
+                        label="M-Pesa Till Number (Buy Goods STK Push)"
+                        value={s.payment?.mpesaTillNumber || ''}
+                        onChange={v => set('payment', 'mpesaTillNumber', v)}
+                        placeholder="e.g. 9876543 (Buy Goods Till)"
+                      />
+                      <Input
+                        label="Till / Business Name"
+                        value={s.payment?.tillName || 'Rerendet Farm'}
+                        onChange={v => set('payment', 'tillName', v)}
+                        placeholder="Rerendet Farm"
+                      />
+                      <Input
+                        label="M-Pesa Paybill Number"
+                        value={s.payment?.mpesaPaybillNumber || '516600'}
+                        onChange={v => set('payment', 'mpesaPaybillNumber', v)}
+                        placeholder="516600"
+                      />
+                      <Input
+                        label="M-Pesa Paybill Account / Business Ref"
+                        value={s.payment?.mpesaPaybillAccount || '934558'}
+                        onChange={v => set('payment', 'mpesaPaybillAccount', v)}
+                        placeholder="934558"
+                      />
+                      <Input
+                        label="M-Pesa Paybill Name"
+                        value={s.payment?.paybillName || 'Rerendet Farm'}
+                        onChange={v => set('payment', 'paybillName', v)}
+                        placeholder="Rerendet Farm"
+                      />
+                      <Input
+                        label="M-Pesa Daraja Passkey (Live/Sandbox STK Push)"
+                        type="password"
+                        value={s.payment?.mpesaPasskey || ''}
+                        onChange={v => set('payment', 'mpesaPasskey', v)}
+                        placeholder="Enter Daraja passkey to override env"
                       />
                     </div>
                   </Section>

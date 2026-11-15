@@ -856,6 +856,93 @@
 }
 
 /* ── M-Pesa & COD Specific Form Boxes ── */
+.chk-sleek-prompt-card {
+  background: var(--chk-surface-subtle);
+  border: 1px solid var(--chk-border);
+  border-radius: 14px;
+  padding: 0.95rem 1.15rem;
+  margin-top: 1rem;
+}
+
+.chk-sleek-prompt-card.paybill {
+  background: var(--chk-surface-subtle);
+  padding: 0.85rem 1.15rem;
+}
+
+.chk-sleek-phone-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.86rem;
+  flex-wrap: wrap;
+}
+
+.chk-sleek-label {
+  color: var(--chk-text-muted);
+  font-size: 0.8rem;
+}
+
+.chk-sleek-phone {
+  color: var(--chk-text-main);
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.chk-sleek-btn {
+  background: none;
+  border: none;
+  color: var(--chk-gold);
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0;
+  margin-left: auto;
+}
+
+.chk-sleek-btn:hover {
+  opacity: 0.8;
+}
+
+.chk-sleek-input-wrap {
+  margin-top: 0.65rem;
+  padding-top: 0.65rem;
+  border-top: 1px dashed var(--chk-border);
+}
+
+.chk-sleek-input-wrap input {
+  max-width: 240px;
+}
+
+.chk-sleek-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.65rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--chk-border);
+  font-size: 0.75rem;
+  color: var(--chk-text-muted);
+  line-height: 1.35;
+  flex-wrap: wrap;
+}
+
+.chk-sleek-badge {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #15803d;
+  background: #dcfce7;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  white-space: nowrap;
+}
+
+[data-theme='dark'] .chk-sleek-badge {
+  background: rgba(22, 101, 52, 0.3);
+  color: #86efac;
+}
+
 .payment-instruction-box {
   background: var(--chk-surface-subtle);
   border: 1px solid var(--chk-border);
@@ -1419,6 +1506,101 @@
   justify-content: center;
   font-size: 32px;
   margin-bottom: 16px;
+}
+
+/* ── Paybill Switcher Bar (Switch to STK or Change Method) ── */
+.paybill-switch-bar {
+  background: #f0fdf4;
+  border: 1.5px solid #bbf7d0;
+  border-radius: 14px;
+  padding: 14px 18px;
+  margin-bottom: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  text-align: left;
+}
+
+[data-theme='dark'] .paybill-switch-bar {
+  background: #142318;
+  border-color: #1e3a24;
+}
+
+.paybill-switch-info {
+  font-size: 13.5px;
+  color: #166534;
+}
+
+[data-theme='dark'] .paybill-switch-info {
+  color: #86efac;
+}
+
+.paybill-switch-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.paybill-stk-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #166534;
+  color: #ffffff;
+  border: none;
+  padding: 8px 16px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.paybill-stk-switch-btn:hover {
+  background: #14532d;
+  transform: translateY(-1px);
+}
+
+.paybill-change-method-btn {
+  background: transparent;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.paybill-change-method-btn:hover {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: #94a3b8;
+}
+
+[data-theme='dark'] .paybill-change-method-btn {
+  border-color: #382A22;
+  color: #D6CBC1;
+}
+
+.paybill-cancel-link {
+  background: none;
+  border: none;
+  color: #64748b;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 8px 12px;
+  text-decoration: underline;
+  transition: color 0.15s ease;
+}
+
+.paybill-cancel-link:hover {
+  color: #0f172a;
 }
 
 .paybill-screen-title {

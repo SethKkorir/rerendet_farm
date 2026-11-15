@@ -1475,12 +1475,17 @@ export function AppProvider({ children }) {
               sessionRestored = true;
               console.log('✅ Persistent session restored for:', userData.email);
             }
+          } else if (refreshRes.data?.authenticated === false && isMounted) {
+            clearAuth(authScope, true);
           }
         } catch (refreshErr) {
           // Normal guest visitor or expired session — no noisy alerts
           console.log('ℹ️ No active persistent refresh session found (guest visitor or expired)');
-          // Only clear if server explicitly told us the token was revoked/reused
-          if (refreshErr.response?.data?.code === 'TOKEN_REUSE_DETECTED') {
+          if (
+            refreshErr.response?.status === 401 ||
+            refreshErr.response?.status === 403 ||
+            refreshErr.response?.data?.code === 'TOKEN_REUSE_DETECTED'
+          ) {
             clearAuth(authScope, true);
           }
         }

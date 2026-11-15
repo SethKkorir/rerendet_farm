@@ -556,48 +556,159 @@
     color: #7A6A5E;
 }
 
-/* Failure Help Card */
-.ppm-failure-help-card {
+/* ── Clean Processing & Failure Containers (Minimal & Modern) ── */
+.ppm-clean-box {
+    margin: 0.25rem 0 1.25rem;
+    text-align: center;
+}
+
+.ppm-box-title {
+    font-size: 0.96rem;
+    font-weight: 700;
+    color: #1D1510;
+    margin: 0 0 0.35rem;
+}
+
+[data-theme='dark'] .ppm-box-title {
+    color: #FAF7F2;
+}
+
+.ppm-box-sub {
+    font-size: 0.82rem;
+    color: #7A6A5E;
+    margin: 0;
+}
+
+[data-theme='dark'] .ppm-box-sub {
+    color: #A39386;
+}
+
+.ppm-clean-fail-box {
     width: 100%;
     background: #FFF5F5;
     border: 1px solid #FED7D7;
-    border-radius: 18px;
-    padding: 1rem 1.15rem;
-    margin-bottom: 1.4rem;
-    text-align: left;
+    border-radius: 16px;
+    padding: 0.95rem 1.15rem;
+    margin: 0.35rem 0 1.25rem;
+    text-align: center;
 }
 
-[data-theme='dark'] .ppm-failure-help-card {
+[data-theme='dark'] .ppm-clean-fail-box {
     background: #2A1717;
     border-color: #4A2323;
 }
 
-.ppm-help-card-header {
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    font-size: 0.72rem;
+.ppm-fail-title {
+    font-size: 0.95rem;
     font-weight: 800;
-    letter-spacing: 0.8px;
     color: #DC2626;
-    margin-bottom: 0.6rem;
+    margin: 0 0 0.35rem;
 }
 
-.ppm-reasons-list {
-    margin: 0;
-    padding-left: 1.15rem;
-    list-style-type: disc;
-}
-
-.ppm-reasons-list li {
-    font-size: 0.76rem;
-    color: #991B1B;
-    line-height: 1.45;
-    margin-bottom: 0.25rem;
-}
-
-[data-theme='dark'] .ppm-reasons-list li {
+[data-theme='dark'] .ppm-fail-title {
     color: #F87171;
+}
+
+.ppm-fail-desc {
+    font-size: 0.82rem;
+    color: #7F1D1D;
+    line-height: 1.45;
+    margin: 0 0 0.65rem;
+}
+
+[data-theme='dark'] .ppm-fail-desc {
+    color: #FECACA;
+}
+
+.ppm-fail-phone-line {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    font-size: 0.78rem;
+    color: #6B5B50;
+    padding-top: 0.5rem;
+    border-top: 1px dashed rgba(220, 38, 38, 0.2);
+    width: 100%;
+}
+
+[data-theme='dark'] .ppm-fail-phone-line {
+    color: #A39386;
+}
+
+.ppm-fail-phone-line strong {
+    color: #1D1510;
+}
+
+[data-theme='dark'] .ppm-fail-phone-line strong {
+    color: #FAF7F2;
+}
+
+.ppm-link-btn {
+    background: none;
+    border: none;
+    color: #B45309;
+    font-size: 0.76rem;
+    font-weight: 700;
+    text-decoration: underline;
+    cursor: pointer;
+    padding: 0;
+}
+
+.ppm-link-btn:hover {
+    color: #78350F;
+}
+
+.ppm-mini-phone-form {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.ppm-mini-phone-form input {
+    padding: 0.3rem 0.6rem;
+    border: 1px solid #D1D5DB;
+    border-radius: 6px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    width: 130px;
+    background: #FFFFFF;
+    color: #1D1510;
+}
+
+[data-theme='dark'] .ppm-mini-phone-form input {
+    background: #1B1310;
+    border-color: #382A22;
+    color: #FAF7F2;
+}
+
+.ppm-mini-btn {
+    padding: 0.3rem 0.55rem;
+    border-radius: 6px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    cursor: pointer;
+    border: none;
+}
+
+.ppm-mini-btn.save {
+    background: #166534;
+    color: #FFFFFF;
+}
+
+.ppm-mini-btn.cancel {
+    background: transparent;
+    color: #6B7280;
+    border: 1px solid #D1D5DB;
+}
+
+.ppm-subtle-ref {
+    display: block;
+    font-size: 0.68rem;
+    color: #9C8978;
+    margin-top: 0.85rem;
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    opacity: 0.75;
 }
 
 /* Action Buttons */

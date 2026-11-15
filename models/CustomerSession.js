@@ -32,6 +32,10 @@ const CustomerSessionSchema = new mongoose.Schema({
   replacedBy: {
     type: String
   },
+  lastActivityAt: {
+    type: Date,
+    default: Date.now
+  },
   createdAt: {
     type: Date,
     default: Date.now

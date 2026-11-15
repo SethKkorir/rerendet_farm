@@ -1,4 +1,5 @@
 // middleware/permissions.js - GRANULAR PERMISSION SCOPE SYSTEM
+import { SESSION_IDLE_TIMEOUT_MS } from '../config/tokenConfig.js';
 
 export const ROLE_PERMISSIONS = {
   admin: [
@@ -85,8 +86,7 @@ export const requirePermission = (scope) => {
           const sessionDoc = await AdminSession.findOne({ jti: req.user.jti });
           if (sessionDoc && sessionDoc.lastActivityAt) {
             const idleTime = Date.now() - new Date(sessionDoc.lastActivityAt).getTime();
-            const fifteenMinutesMs = 15 * 60 * 1000;
-            if (idleTime > fifteenMinutesMs) {
+            if (idleTime > SESSION_IDLE_TIMEOUT_MS) {
               return res.status(401).json({
                 success: false,
                 message: 'Session idle too long. Please re-authenticate to perform this action.'

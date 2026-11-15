@@ -140,7 +140,7 @@ const createOrder = asyncHandler(async (req, res) => {
           message: 'Cash on delivery is currently disabled. Please select Paybill.'
         });
       }
-      if (paymentMethod === 'paybill' && storeSettings?.payment?.paymentMethods?.mpesa === false) {
+      if ((paymentMethod === 'paybill' || paymentMethod === 'mpesa') && storeSettings?.payment?.paymentMethods?.mpesa === false) {
         await abortAndEnd();
         return res.status(400).json({
           success: false,
@@ -356,7 +356,7 @@ const createOrder = asyncHandler(async (req, res) => {
       notes: notes || '',
       paymentExpiresAt: paymentMethod === 'paybill'
         ? new Date(Date.now() + (parseInt(process.env.PAYBILL_EXPIRY_HOURS, 10) || 24) * 60 * 60 * 1000)
-        : undefined,
+        : (paymentMethod === 'mpesa' ? new Date(Date.now() + 2 * 60 * 60 * 1000) : undefined),
 
       // === NEW LIFECYCLE STATE ===
       orderStatus: 'open',
@@ -560,38 +560,40 @@ const createOrder = asyncHandler(async (req, res) => {
         });
 
         console.log(`📧 Confirmation email sent to ${savedOrder.shippingAddress.email}`);
-      } else if (savedOrder.paymentMethod === 'paybill') {
-        // Paybill orders: send "Order received, awaiting payment" instructions (NO receipt issued yet)
+      } else if (savedOrder.paymentMethod === 'paybill' || savedOrder.paymentMethod === 'mpesa') {
+        // Paybill / M-Pesa orders: trigger awaiting payment alert
         try {
           sendNewOrderAwaitingPaymentAdminAlert(savedOrder).catch(console.error);
         } catch (alertErr) {
           console.error('❌ Failed to trigger awaiting payment admin alert:', alertErr.message);
         }
 
-        const paybillNum = process.env.PAYBILL_NUMBER || '516600';
-        const paybillAcc = process.env.PAYBILL_ACCOUNT || '934558';
-        const whatsappNum = process.env.WHATSAPP_NUMBER || '254705684984';
+        if (savedOrder.paymentMethod === 'paybill') {
+          const paybillNum = process.env.PAYBILL_NUMBER || '516600';
+          const paybillAcc = process.env.PAYBILL_ACCOUNT || '934558';
+          const whatsappNum = process.env.WHATSAPP_NUMBER || '254705684984';
 
-        const awaitingHtml = getOrderAwaitingPaymentEmail(
-          savedOrder.shippingAddress.firstName,
-          savedOrder.orderNumber,
-          orderItems,
-          finalTotal,
-          savedOrder.trackingNumber,
-          logoUrl,
-          savedOrder._id.toString(),
-          paybillNum,
-          paybillAcc,
-          whatsappNum
-        );
+          const awaitingHtml = getOrderAwaitingPaymentEmail(
+            savedOrder.shippingAddress.firstName,
+            savedOrder.orderNumber,
+            orderItems,
+            finalTotal,
+            savedOrder.trackingNumber,
+            logoUrl,
+            savedOrder._id.toString(),
+            paybillNum,
+            paybillAcc,
+            whatsappNum
+          );
 
-        await sendEmail({
-          to: savedOrder.shippingAddress.email,
-          subject: `Order Received (Awaiting Payment) - #${savedOrder.orderNumber}`,
-          html: awaitingHtml
-        });
+          await sendEmail({
+            to: savedOrder.shippingAddress.email,
+            subject: `Order Received (Awaiting Payment) - #${savedOrder.orderNumber}`,
+            html: awaitingHtml
+          });
 
-        console.log(`📧 Awaiting payment instructions email sent to ${savedOrder.shippingAddress.email}`);
+          console.log(`📧 Awaiting payment instructions email sent to ${savedOrder.shippingAddress.email}`);
+        }
       } else {
         console.log(`⏳ Payment pending for order #${savedOrder.orderNumber}. Confirmation email deferred.`);
       }

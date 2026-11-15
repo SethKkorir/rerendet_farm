@@ -144,7 +144,8 @@ export const processWebhookPayload = async (body, sourceIp = 'unknown') => {
             metadata: {
               checkoutRequestId: CheckoutRequestID,
               merchantRequestId: MerchantRequestID,
-              resultDesc: ResultDesc
+              resultDesc: ResultDesc,
+              resultCode: ResultCode
             }
           }
         },

@@ -84,14 +84,19 @@ const initiateMpesaPayment = asyncHandler(async (req, res) => {
     const accessToken = await generateMpesaAccessToken();
     const { password, timestamp } = generateMpesaPassword();
 
+    const isBuyGoods = Boolean(process.env.MPESA_TILL_NUMBER);
+    const businessShortCode = isBuyGoods ? (process.env.MPESA_STORE_NUMBER || process.env.MPESA_TILL_NUMBER) : MPESA_CONFIG.shortCode;
+    const partyB = isBuyGoods ? process.env.MPESA_TILL_NUMBER : MPESA_CONFIG.shortCode;
+    const transactionType = isBuyGoods ? 'CustomerBuyGoodsOnline' : 'CustomerPayBillOnline';
+
     const stkPushData = {
-      BusinessShortCode: MPESA_CONFIG.shortCode,
+      BusinessShortCode: businessShortCode,
       Password: password,
       Timestamp: timestamp,
-      TransactionType: 'CustomerPayBillOnline',
+      TransactionType: transactionType,
       Amount: Math.max(1, Math.round(order.total || order.totalPrice || 1)),
       PartyA: formattedPhone,
-      PartyB: MPESA_CONFIG.shortCode,
+      PartyB: partyB,
       PhoneNumber: formattedPhone,
       CallBackURL: MPESA_CONFIG.callbackURL,
       AccountReference: transactionRef,

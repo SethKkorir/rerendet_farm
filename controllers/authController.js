@@ -21,7 +21,7 @@ const authenticator = {
 import QRCode from 'qrcode';
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
-import { REFRESH_TOKEN_EXPIRY_SECONDS } from '../config/tokenConfig.js';
+import { REFRESH_TOKEN_EXPIRY_SECONDS, SESSION_IDLE_TIMEOUT_MS } from '../config/tokenConfig.js';
 import Settings from '../models/Settings.js';
 import generateToken, {
   generateAccessToken,
@@ -466,13 +466,13 @@ const verify2FALogin = asyncHandler(async (req, res) => {
         firstName: user.firstName,
         lastName: user.lastName,
         email: user.email,
-        phone: user.phone,
+        phone: user.toObject({ getters: true }).phone || user.phone,
         userType: user.userType,
         role: user.role,
         isVerified: user.isVerified,
         profilePicture: user.profilePicture,
         shippingInfo: user.shippingInfo || {},
-        wallet: user.toObject().wallet || {},
+        wallet: user.toObject({ getters: true }).wallet || {},
         cart: user.cart || [],
 
         twoFactorEnabled: user.twoFactorEnabled,
@@ -1061,13 +1061,13 @@ const loginCustomer = asyncHandler(async (req, res) => {
         firstName: user.firstName,
         lastName: user.lastName,
         email: user.email,
-        phone: user.phone,
+        phone: user.toObject({ getters: true }).phone || user.phone,
         userType: user.userType,
         role: user.role,
         isVerified: user.isVerified,
         profilePicture: user.profilePicture,
         shippingInfo: user.shippingInfo || {},
-        wallet: user.toObject().wallet || {},
+        wallet: user.toObject({ getters: true }).wallet || {},
         cart: user.cart || [],
         twoFactorEnabled: user.twoFactorEnabled,
         passwordChangedAt: user.passwordChangedAt,
@@ -1231,10 +1231,23 @@ const updateProfile = asyncHandler(async (req, res) => {
     if (req.body.wallet) {
       if (!user.wallet) user.wallet = {};
       if (req.body.wallet.mpesaPhone !== undefined) {
-        user.wallet.mpesaPhone = req.body.wallet.mpesaPhone;
+        const cleanMpesa = String(req.body.wallet.mpesaPhone || '').trim();
+        user.wallet.mpesaPhone = cleanMpesa;
+        if (!user.phone && cleanMpesa) {
+          user.phone = cleanMpesa;
+        }
       }
       if (req.body.wallet.card && typeof req.body.wallet.card === 'object') {
         user.wallet.card = { ...user.wallet.card, ...req.body.wallet.card };
+      }
+      user.markModified('wallet');
+    }
+    if (req.body.mpesaPhone !== undefined) {
+      if (!user.wallet) user.wallet = {};
+      const cleanMpesa = String(req.body.mpesaPhone || '').trim();
+      user.wallet.mpesaPhone = cleanMpesa;
+      if (!user.phone && cleanMpesa) {
+        user.phone = cleanMpesa;
       }
       user.markModified('wallet');
     }
@@ -1245,6 +1258,7 @@ const updateProfile = asyncHandler(async (req, res) => {
     }
 
     const updatedUser = await user.save();
+    const userObj = updatedUser.toObject({ getters: true });
 
     res.json({
       success: true,
@@ -1253,14 +1267,14 @@ const updateProfile = asyncHandler(async (req, res) => {
         firstName: updatedUser.firstName,
         lastName: updatedUser.lastName,
         email: updatedUser.email,
-        phone: updatedUser.phone,
+        phone: userObj.phone || updatedUser.phone,
         userType: updatedUser.userType,
         role: updatedUser.role,
         isVerified: updatedUser.isVerified,
         profilePicture: updatedUser.profilePicture,
         shippingInfo: updatedUser.shippingInfo,
         addresses: updatedUser.addresses || [],
-        wallet: updatedUser.toObject().wallet || {},
+        wallet: userObj.wallet || {},
         twoFactorEnabled: updatedUser.twoFactorEnabled,
         preferences: updatedUser.preferences
       }
@@ -2074,19 +2088,21 @@ const getCurrentUser = asyncHandler(async (req, res) => {
     await user.save();
   }
 
+  const userObj = user.toObject({ getters: true });
+
   const userData = {
     _id: user._id,
     firstName: user.firstName,
     lastName: user.lastName,
     email: user.email,
-    phone: user.phone,
+    phone: userObj.phone || user.phone,
     userType: user.userType,
     role: user.role,
     isVerified: user.isVerified,
     profilePicture: user.profilePicture,
     shippingInfo: user.shippingInfo || {},
     addresses: user.addresses || [],
-    wallet: user.toObject().wallet || {},
+    wallet: userObj.wallet || {},
     cart: user.cart || [],
     twoFactorEnabled: user.twoFactorEnabled,
     passwordChangedAt: user.passwordChangedAt,
@@ -2297,6 +2313,17 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
     } catch (dbErr) {
       exists = 'true';
     }
+  }
+
+  const activeSession = adminSession || customerSession;
+  const lastActivityAt = activeSession?.lastActivityAt || activeSession?.createdAt || (decoded.iat ? decoded.iat * 1000 : null);
+  if (!lastActivityAt || Date.now() - new Date(lastActivityAt).getTime() > SESSION_IDLE_TIMEOUT_MS) {
+    clearAllAuthCookies(res);
+    return res.status(401).json({
+      success: false,
+      code: 'SESSION_IDLE_TIMEOUT',
+      message: 'Session expired due to inactivity. Please log in again.'
+    });
   }
 
   // Token Reuse Detection: If session was already marked revoked, check for concurrent rotation grace period
@@ -3097,13 +3124,13 @@ const verify2FATOTP = asyncHandler(async (req, res) => {
         firstName: user.firstName,
         lastName: user.lastName,
         email: user.email,
-        phone: user.phone,
+        phone: user.toObject({ getters: true }).phone || user.phone,
         userType: user.userType,
         role: user.role,
         isVerified: user.isVerified,
         profilePicture: user.profilePicture,
         shippingInfo: user.shippingInfo || {},
-        wallet: user.toObject().wallet || {},
+        wallet: user.toObject({ getters: true }).wallet || {},
         cart: user.cart || [],
         twoFactorEnabled: user.twoFactorEnabled,
         permissions: user.adminPermissions
@@ -3195,13 +3222,13 @@ const verify2FABackup = asyncHandler(async (req, res) => {
         firstName: user.firstName,
         lastName: user.lastName,
         email: user.email,
-        phone: user.phone,
+        phone: user.toObject({ getters: true }).phone || user.phone,
         userType: user.userType,
         role: user.role,
         isVerified: user.isVerified,
         profilePicture: user.profilePicture,
         shippingInfo: user.shippingInfo || {},
-        wallet: user.toObject().wallet || {},
+        wallet: user.toObject({ getters: true }).wallet || {},
         cart: user.cart || [],
         twoFactorEnabled: user.twoFactorEnabled,
         permissions: user.adminPermissions
@@ -3216,10 +3243,15 @@ const verify2FABackup = asyncHandler(async (req, res) => {
 // @access  Private
 const getActiveCustomerSessions = asyncHandler(async (req, res) => {
   const CustomerSession = (await import('../models/CustomerSession.js')).default;
+  const activeSince = new Date(Date.now() - SESSION_IDLE_TIMEOUT_MS);
   const sessions = await CustomerSession.find({
     userId: req.user.id,
     isRevoked: false,
-    expiresAt: { $gt: new Date() }
+    expiresAt: { $gt: new Date() },
+    $or: [
+      { lastActivityAt: { $gt: activeSince } },
+      { lastActivityAt: { $exists: false }, createdAt: { $gt: activeSince } }
+    ]
   }).sort({ createdAt: -1 });
 
   res.json({

@@ -14,7 +14,7 @@ const ProfileTab = ({ onNavigate }) => {
 
   const fullName = user?.firstName ? `${user.firstName} ${user.lastName || ''}`.trim() : 'Seth Kipchumba';
   const email = user?.email || 'seth.kipchumba@email.com';
-  const phone = user?.phone || '+254 712 483 906';
+  const phone = user?.phone || 'Not provided';
 
   const defaultAddr = user?.addresses?.find(a => a.isDefault) || user?.addresses?.[0] || user?.shippingInfo;
   const deliveryArea = defaultAddr

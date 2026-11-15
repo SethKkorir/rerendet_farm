@@ -1,11 +1,20 @@
 import axios from 'axios';
 
+let dbPaymentSettings = null;
+
+export const setMpesaDbSettings = (settings) => {
+  dbPaymentSettings = settings;
+};
+
 const getMpesaConfig = () => {
+  const s = dbPaymentSettings?.payment || {};
   return {
-    consumerKey: process.env.MPESA_CONSUMER_KEY || 'NAGbV3G9jR7m1b7S7ZAtN8A4ZlG9n60B', // Sandbox keys
-    consumerSecret: process.env.MPESA_CONSUMER_SECRET || 'ZAgzR7m1b7S7ZAta', // Sandbox keys
-    shortCode: process.env.MPESA_SHORTCODE || '174379', // Lipa Na M-Pesa Online sandbox shortcode
-    passkey: process.env.MPESA_PASSKEY || 'bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919', // Sandbox passkey
+    consumerKey: s.mpesaConsumerKey || process.env.MPESA_CONSUMER_KEY || 'NAGbV3G9jR7m1b7S7ZAtN8A4ZlG9n60B', // Sandbox keys
+    consumerSecret: s.mpesaConsumerSecret || process.env.MPESA_CONSUMER_SECRET || 'ZAgzR7m1b7S7ZAta', // Sandbox keys
+    shortCode: s.mpesaShortcode || process.env.MPESA_SHORTCODE || '174379', // Lipa Na M-Pesa Online sandbox shortcode
+    tillNumber: s.mpesaTillNumber || process.env.MPESA_TILL_NUMBER || '', // Lipa Na M-Pesa Buy Goods Till Number
+    storeNumber: process.env.MPESA_STORE_NUMBER || '',
+    passkey: s.mpesaPasskey || process.env.MPESA_PASSKEY || 'bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919', // Sandbox passkey
     environment: process.env.MPESA_ENVIRONMENT || 'sandbox',
     callbackUrl: process.env.MPESA_CALLBACK_URL || 'https://rerendet-farm.vercel.app/api/webhooks/mpesa'
   };
@@ -104,6 +113,13 @@ export const formatMpesaPhoneNumber = (phone) => {
  * @param {string} customCallbackUrl - Optional custom webhook callback URL
  */
 export const initiateMpesaStkPushService = async (phone, amount, orderNumber, customCallbackUrl) => {
+  if (!dbPaymentSettings) {
+    try {
+      const { default: Settings } = await import('../models/Settings.js');
+      dbPaymentSettings = await Settings.getSettings();
+    } catch (_) {}
+  }
+
   const baseUrl = getMpesaBaseUrl();
   const token = await getMpesaAccessToken();
   const config = getMpesaConfig();
@@ -111,20 +127,26 @@ export const initiateMpesaStkPushService = async (phone, amount, orderNumber, cu
   // Format current timestamp (YYYYMMDDHHmmss)
   const timestamp = new Date().toISOString().replace(/[^0-9]/g, '').slice(0, -3);
   
+  // Buy Goods Till Number vs Paybill logic
+  const isBuyGoods = Boolean(config.tillNumber);
+  const businessShortCode = isBuyGoods ? (config.storeNumber || config.tillNumber) : config.shortCode;
+  const partyB = isBuyGoods ? config.tillNumber : config.shortCode;
+  const transactionType = isBuyGoods ? 'CustomerBuyGoodsOnline' : 'CustomerPayBillOnline';
+
   // Password = Base64(ShortCode + PassKey + Timestamp)
-  const password = Buffer.from(`${config.shortCode}${config.passkey}${timestamp}`).toString('base64');
+  const password = Buffer.from(`${businessShortCode}${config.passkey}${timestamp}`).toString('base64');
   
   const formattedPhone = formatMpesaPhoneNumber(phone);
   const callbackUrl = customCallbackUrl || config.callbackUrl;
 
   const requestBody = {
-    BusinessShortCode: config.shortCode,
+    BusinessShortCode: businessShortCode,
     Password: password,
     Timestamp: timestamp,
-    TransactionType: 'CustomerPayBillOnline',
+    TransactionType: transactionType,
     Amount: Math.max(1, Math.round(amount)),
     PartyA: formattedPhone,
-    PartyB: config.shortCode,
+    PartyB: partyB,
     PhoneNumber: formattedPhone,
     CallBackURL: callbackUrl,
     AccountReference: orderNumber,
@@ -162,15 +184,24 @@ export const initiateMpesaStkPushService = async (phone, amount, orderNumber, cu
  * @param {string} checkoutRequestId - CheckoutRequestID from STK push initiation
  */
 export const queryMpesaStkStatusService = async (checkoutRequestId) => {
+  if (!dbPaymentSettings) {
+    try {
+      const { default: Settings } = await import('../models/Settings.js');
+      dbPaymentSettings = await Settings.getSettings();
+    } catch (_) {}
+  }
+
   const baseUrl = getMpesaBaseUrl();
   const token = await getMpesaAccessToken();
   const config = getMpesaConfig();
 
   const timestamp = new Date().toISOString().replace(/[^0-9]/g, '').slice(0, -3);
-  const password = Buffer.from(`${config.shortCode}${config.passkey}${timestamp}`).toString('base64');
+  const isBuyGoods = Boolean(config.tillNumber);
+  const businessShortCode = isBuyGoods ? (config.storeNumber || config.tillNumber) : config.shortCode;
+  const password = Buffer.from(`${businessShortCode}${config.passkey}${timestamp}`).toString('base64');
 
   const requestBody = {
-    BusinessShortCode: config.shortCode,
+    BusinessShortCode: businessShortCode,
     Password: password,
     Timestamp: timestamp,
     CheckoutRequestID: checkoutRequestId

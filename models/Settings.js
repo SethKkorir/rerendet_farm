@@ -100,7 +100,19 @@ const settingsSchema = new mongoose.Schema({
       mpesa: { type: Boolean, default: true },
       card: { type: Boolean, default: true },
       cashOnDelivery: { type: Boolean, default: true }
-    }
+    },
+    // Lipa na M-Pesa Till Number (Buy Goods STK Push)
+    mpesaTillNumber: { type: String, default: '' },
+    tillName: { type: String, default: 'Rerendet Farm' },
+    // Lipa na M-Pesa Paybill (Manual / Bank-backed Transfer)
+    mpesaPaybillNumber: { type: String, default: '516600' },
+    mpesaPaybillAccount: { type: String, default: '934558' },
+    paybillName: { type: String, default: 'Rerendet Farm' },
+    // Daraja Gateway Credentials
+    mpesaShortcode: { type: String, default: '174379' },
+    mpesaPasskey: { type: String, default: '' },
+    mpesaConsumerKey: { type: String, default: '' },
+    mpesaConsumerSecret: { type: String, default: '' }
   },
 
   // Email Settings

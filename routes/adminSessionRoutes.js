@@ -6,6 +6,7 @@ import { assertActiveAdmin } from '../middleware/assertActiveAdmin.js';
 import { requirePermission } from '../middleware/permissions.js';
 import AdminSession from '../models/AdminSession.js';
 import { logActivity } from '../utils/activityLogger.js';
+import { SESSION_IDLE_TIMEOUT_MS } from '../config/tokenConfig.js';
 
 const router = express.Router();
 
@@ -13,7 +14,15 @@ router.use(protect, assertActiveAdmin, requirePermission('settings.security'));
 
 // GET /api/admin/sessions - Returns all active admin sessions grouped by admin
 router.get('/', asyncHandler(async (req, res) => {
-  const sessions = await AdminSession.find({ isRevoked: false, expiresAt: { $gt: new Date() } })
+  const activeSince = new Date(Date.now() - SESSION_IDLE_TIMEOUT_MS);
+  const sessions = await AdminSession.find({
+    isRevoked: false,
+    expiresAt: { $gt: new Date() },
+    $or: [
+      { lastActivityAt: { $gt: activeSince } },
+      { lastActivityAt: { $exists: false }, createdAt: { $gt: activeSince } }
+    ]
+  })
     .populate('adminId', 'firstName lastName email')
     .sort({ lastActivityAt: -1 });
 

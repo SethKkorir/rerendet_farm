@@ -8,6 +8,7 @@ import {
   ADMIN_ACCESS_COOKIE,
   CUSTOMER_ACCESS_COOKIE
 } from '../utils/generateToken.js';
+import { SESSION_IDLE_TIMEOUT_MS } from '../config/tokenConfig.js';
 
 dotenv.config();
 
@@ -80,19 +81,47 @@ export const authenticate = asyncHandler(async (req, res, next) => {
     const decodedRole = (decoded.role || 'customer').toLowerCase();
     const isAdminUser = ['admin', 'super-admin', 'super_admin', 'owner', 'fulfillment_staff'].includes(decodedRole);
 
-    // Concurrent Admin Session check
+    // Validate the active session and enforce the idle timeout for customers and admins.
     if (isAdminUser && decoded.jti) {
       const AdminSession = (await import('../models/AdminSession.js')).default;
       const sessionDoc = await AdminSession.findOne({ jti: decoded.jti });
-      if (!sessionDoc || sessionDoc.isRevoked || Date.now() > sessionDoc.expiresAt.getTime()) {
+      const lastActivityAt = sessionDoc?.lastActivityAt || sessionDoc?.createdAt;
+      if (
+        !sessionDoc ||
+        sessionDoc.isRevoked ||
+        !sessionDoc.expiresAt ||
+        Date.now() > sessionDoc.expiresAt.getTime() ||
+        !lastActivityAt ||
+        Date.now() - new Date(lastActivityAt).getTime() > SESSION_IDLE_TIMEOUT_MS
+      ) {
         return res.status(401).json({
           success: false,
-          code: 'SESSION_REVOKED',
-          message: 'Admin session has expired or been revoked. Please authenticate again.'
+          code: 'SESSION_EXPIRED',
+          message: 'Session expired or was revoked. Please authenticate again.'
         });
       }
 
       AdminSession.updateOne({ jti: decoded.jti }, { $set: { lastActivityAt: new Date() } }).catch(console.error);
+    } else if (!isAdminUser && decoded.jti) {
+      const CustomerSession = (await import('../models/CustomerSession.js')).default;
+      const sessionDoc = await CustomerSession.findOne({ jti: decoded.jti, userId: decoded.userId });
+      const lastActivityAt = sessionDoc?.lastActivityAt || sessionDoc?.createdAt;
+      if (
+        !sessionDoc ||
+        sessionDoc.isRevoked ||
+        !sessionDoc.expiresAt ||
+        Date.now() > sessionDoc.expiresAt.getTime() ||
+        !lastActivityAt ||
+        Date.now() - new Date(lastActivityAt).getTime() > SESSION_IDLE_TIMEOUT_MS
+      ) {
+        return res.status(401).json({
+          success: false,
+          code: 'SESSION_EXPIRED',
+          message: 'Session expired or was revoked. Please authenticate again.'
+        });
+      }
+
+      CustomerSession.updateOne({ jti: decoded.jti }, { $set: { lastActivityAt: new Date() } }).catch(console.error);
     }
 
     // Server is the root of trust: role is set strictly from verified token

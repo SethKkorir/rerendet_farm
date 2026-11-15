@@ -26,6 +26,7 @@ const getSettings = asyncHandler(async (req, res) => {
     // Mask API Secrets in API responses for security
     if (settings.payment) {
       if (settings.payment.mpesaPaybillPasskey) settings.payment.mpesaPaybillPasskey = maskSecret(settings.payment.mpesaPaybillPasskey);
+      if (settings.payment.mpesaPasskey) settings.payment.mpesaPasskey = maskSecret(settings.payment.mpesaPasskey);
       if (settings.payment.mpesaConsumerSecret) settings.payment.mpesaConsumerSecret = maskSecret(settings.payment.mpesaConsumerSecret);
       if (settings.payment.paypalSecret) settings.payment.paypalSecret = maskSecret(settings.payment.paypalSecret);
       if (settings.payment.stripeSecretKey) settings.payment.stripeSecretKey = maskSecret(settings.payment.stripeSecretKey);
@@ -56,7 +57,7 @@ const updateSettings = asyncHandler(async (req, res) => {
 
     const updatePayload = { ...req.body };
     if (updatePayload.payment) {
-      const keysToClean = ['mpesaPaybillPasskey', 'mpesaConsumerSecret', 'paypalSecret', 'stripeSecretKey'];
+      const keysToClean = ['mpesaPaybillPasskey', 'mpesaPasskey', 'mpesaConsumerSecret', 'paypalSecret', 'stripeSecretKey'];
       keysToClean.forEach(k => {
         if (updatePayload.payment[k] && typeof updatePayload.payment[k] === 'string' && updatePayload.payment[k].startsWith('••••')) {
           delete updatePayload.payment[k];
@@ -337,7 +338,9 @@ const getPublicSettings = asyncHandler(async (req, res) => {
         countyShipping: settings.countyShipping,
         paybillNumber: process.env.PAYBILL_NUMBER || settings.payment?.mpesaPaybillNumber || '516600',
         paybillAccount: process.env.PAYBILL_ACCOUNT || settings.payment?.mpesaPaybillAccount || '934558',
-        paybillName: 'Rerendet Farm',
+        paybillName: settings.payment?.paybillName || 'Rerendet Farm',
+        tillNumber: process.env.MPESA_TILL_NUMBER || settings.payment?.mpesaTillNumber || '',
+        tillName: settings.payment?.tillName || 'Rerendet Farm',
         whatsappNumber: process.env.WHATSAPP_NUMBER || settings.whatsappSupport?.phoneNumber || '254705684984',
         paybillExpiryHours: parseInt(process.env.PAYMENT_EXPIRY_HOURS || process.env.PAYBILL_EXPIRY_HOURS, 10) || 24,
         paymentGraceHours: parseInt(process.env.PAYMENT_REVIEW_GRACE_HOURS || process.env.PAYBILL_EXPIRY_GRACE_HOURS, 10) || 24

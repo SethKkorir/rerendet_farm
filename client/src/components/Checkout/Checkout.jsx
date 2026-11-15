@@ -2,7 +2,7 @@ import React, { useContext, useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { AppContext } from '../../context/AppContext';
 import {
-  FaLock, FaCreditCard, FaMoneyBillWave, FaPhone,
+  FaLock, FaCreditCard, FaMoneyBillWave, FaPhone, FaMobileAlt,
   FaTruck, FaUser, FaInfoCircle, FaShieldAlt,
   FaArrowRight, FaArrowLeft, FaMapMarkerAlt, FaEnvelope, FaExclamationCircle, FaPercent, FaSync, FaGlobe, FaCheckCircle,
   FaSearch, FaChevronDown, FaCheck, FaTimes, FaWhatsapp, FaCopy, FaClock
@@ -79,7 +79,7 @@ function Checkout() {
 
   const [applyStoreCredit, setApplyStoreCredit] = useState(false);
   const [deliveryEstimate, setDeliveryEstimate] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState('paybill'); // Pay via Paybill (guided on WhatsApp) is default
+  const [paymentMethod, setPaymentMethod] = useState('mpesa'); // M-Pesa STK Push (Till) default, Paybill & COD available
   const [createdPaybillOrder, setCreatedPaybillOrder] = useState(null);
   const [copiedField, setCopiedField] = useState(null);
   const [showReportForm, setShowReportForm] = useState(false);
@@ -87,6 +87,28 @@ function Checkout() {
   const [reportNotes, setReportNotes] = useState('');
   const [submittingReport, setSubmittingReport] = useState(false);
   const [reportSubmitted, setReportSubmitted] = useState(false);
+  const cartBackupRef = useRef([]);
+
+  const handleCancelPaybillReservation = () => {
+    // Restore cart if it was cleared
+    if (cart.length === 0 && (cartBackupRef.current?.length > 0 || createdPaybillOrder?.items?.length > 0)) {
+      const itemsToRestore = cartBackupRef.current?.length > 0 ? cartBackupRef.current : (createdPaybillOrder?.items || []);
+      itemsToRestore.forEach(item => {
+        addToCart(item, item.quantity || 1, item.size || 'Standard');
+      });
+    }
+    setCreatedPaybillOrder(null);
+    setCurrentStep(2);
+    showNotification?.('Payment method can be changed below.', 'info');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handlePayViaStkFromPaybill = () => {
+    if (!createdPaybillOrder) return;
+    setCreatedOrderId(createdPaybillOrder._id || createdPaybillOrder.id);
+    setCreatedOrderNumber(createdPaybillOrder.orderNumber);
+    setShowPaymentModal(true);
+  };
 
   const handleReportPayment = async (e) => {
     e?.preventDefault();
@@ -114,6 +136,7 @@ function Checkout() {
       const data = await res.json();
       if (data.success) {
         setReportSubmitted(true);
+        clearCart();
         showNotification?.(data.message || 'Payment reported successfully! Awaiting verification.', 'success');
       } else {
         showNotification?.(data.message || 'Failed to submit payment report', 'error');
@@ -175,6 +198,7 @@ function Checkout() {
   const [calculatingShipping, setCalculatingShipping] = useState(false);
   const [errors, setErrors] = useState({});
   const [mpesaPhone, setMpesaPhone] = useState(user?.wallet?.mpesaPhone || user?.phone || '');
+  const [useDifferentPhone, setUseDifferentPhone] = useState(false);
   const [codConfirmed, setCodConfirmed] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [createdOrderId, setCreatedOrderId] = useState('');
@@ -185,6 +209,9 @@ function Checkout() {
 
   const paybillNumber = publicSettings?.payment?.paybillNumber || import.meta.env.VITE_PAYBILL_NUMBER || '516600';
   const paybillAccount = publicSettings?.payment?.paybillAccount || import.meta.env.VITE_PAYBILL_ACCOUNT || '934558';
+  const paybillName = publicSettings?.payment?.paybillName || 'Rerendet Farm';
+  const tillNumber = publicSettings?.payment?.tillNumber || import.meta.env.VITE_MPESA_TILL_NUMBER || '';
+  const tillName = publicSettings?.payment?.tillName || 'Rerendet Farm';
   const whatsappNumber = publicSettings?.payment?.whatsappNumber || import.meta.env.VITE_WHATSAPP_NUMBER || '254705684984';
   const expiryHours = publicSettings?.payment?.paybillExpiryHours || 24;
 
@@ -664,6 +691,13 @@ function Checkout() {
     if (paymentMethod === 'cod' && !codConfirmed) {
       newErrors.cod = 'Please confirm authorization for Cash on Delivery';
     }
+    if (paymentMethod === 'mpesa') {
+      const targetPhone = (useDifferentPhone && mpesaPhone) ? mpesaPhone : (shippingInfo.phone || user?.phone || mpesaPhone || '');
+      const clean = targetPhone.replace(/[^0-9]/g, '');
+      if (!clean || clean.length < 9) {
+        newErrors.mpesaPhone = 'Please provide a valid phone number for the M-Pesa STK prompt';
+      }
+    }
     return newErrors;
   };
 
@@ -700,6 +734,8 @@ function Checkout() {
 
   const processOrder = async (paymentData = null) => {
     setLoading(true);
+    // Backup cart in case customer wants to change payment method from Paybill screen
+    cartBackupRef.current = cart.map(item => ({ ...item }));
     try {
       const orderData = {
         shippingAddress: {
@@ -741,15 +777,22 @@ function Checkout() {
 
       const result = await response.json();
       if (result.success) {
-        clearCart();
-        if (paymentMethod === 'paybill') {
-          setCreatedPaybillOrder(result.data);
+        const order = result.data;
+        if (paymentMethod === 'mpesa') {
+          // Trigger STK push processing modal
+          setCreatedOrderId(order._id || order.id);
+          setCreatedOrderNumber(order.orderNumber);
+          setShowPaymentModal(true);
+        } else if (paymentMethod === 'paybill') {
+          // Paybill reservation - keep cart intact so user can switch methods if needed
+          setCreatedPaybillOrder(order);
           setCurrentStep(3);
-          showNotification('Order placed! Complete payment via M-Pesa Paybill below.', 'success');
+          showNotification('Order reserved! Complete payment via M-Pesa Paybill below to confirm.', 'info');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         } else {
+          clearCart();
           showNotification('Order success! Asante sana.', 'success');
-          navigate(`/order-confirmation/${result.data._id || result.data.id}`);
+          navigate(`/order-confirmation/${order._id || order.id}`);
         }
       } else {
         throw new Error(result.message || 'Order placement failed');
@@ -785,39 +828,43 @@ function Checkout() {
           <div className="checkout-stepper">
             {/* Step 1: SHIPPING */}
             <div
-              className={`stepper-step ${createdPaybillOrder || currentStep > 1 ? 'completed' : currentStep === 1 ? 'active' : ''}`}
-              onClick={() => !createdPaybillOrder && currentStep > 1 && setCurrentStep(1)}
-              title={createdPaybillOrder ? undefined : "Edit Delivery Protocol"}
-              style={createdPaybillOrder ? { cursor: 'default' } : undefined}
+              className={`stepper-step ${currentStep > 1 || createdPaybillOrder ? 'completed' : currentStep === 1 ? 'active' : ''}`}
+              onClick={() => {
+                if (createdPaybillOrder) handleCancelPaybillReservation();
+                else if (currentStep > 1) setCurrentStep(1);
+              }}
+              title="Delivery Details"
+              style={{ cursor: 'pointer' }}
             >
               <div className="stepper-circle">
-                {createdPaybillOrder || currentStep > 1 ? '✓' : '1'}
+                {currentStep > 1 || createdPaybillOrder ? '✓' : '1'}
               </div>
               <span className="stepper-label">SHIPPING</span>
             </div>
 
             <div className={`stepper-line ${createdPaybillOrder || currentStep >= 2 ? 'active' : ''}`} />
 
-            {/* Step 2: PAYMENT */}
+            {/* Step 2: PAYMENT / RESERVATION */}
             <div
-              className={`stepper-step ${createdPaybillOrder || currentStep > 2 ? 'completed' : currentStep === 2 ? 'active' : ''}`}
+              className={`stepper-step ${createdPaybillOrder ? 'active' : currentStep === 2 ? 'active' : currentStep > 2 ? 'completed' : ''}`}
               onClick={() => {
-                if (!createdPaybillOrder && currentStep === 1) handleContinueToPayment();
+                if (createdPaybillOrder) handleCancelPaybillReservation();
+                else if (currentStep === 1) handleContinueToPayment();
               }}
-              style={createdPaybillOrder ? { cursor: 'default' } : undefined}
+              style={{ cursor: 'pointer' }}
             >
               <div className="stepper-circle">
-                {createdPaybillOrder || currentStep > 2 ? '✓' : '2'}
+                {createdPaybillOrder ? '⏳' : currentStep > 2 ? '✓' : '2'}
               </div>
-              <span className="stepper-label">PAYMENT</span>
+              <span className="stepper-label">{createdPaybillOrder ? 'PAYMENT PENDING' : 'PAYMENT'}</span>
             </div>
 
-            <div className={`stepper-line ${createdPaybillOrder || currentStep >= 3 ? 'active' : ''}`} />
+            <div className={`stepper-line ${!createdPaybillOrder && currentStep >= 3 ? 'active' : ''}`} />
 
-            {/* Step 3: REVIEW & CONFIRMATION */}
-            <div className={`stepper-step ${createdPaybillOrder ? 'completed active' : currentStep === 3 ? 'active' : 'disabled'}`}>
-              <div className="stepper-circle">{createdPaybillOrder ? '✓' : '3'}</div>
-              <span className="stepper-label">{createdPaybillOrder ? 'AWAITING PAYMENT' : 'CONFIRMATION'}</span>
+            {/* Step 3: CONFIRMATION (ONLY ONCE PAID/VERIFIED) */}
+            <div className={`stepper-step ${!createdPaybillOrder && currentStep === 3 ? 'completed active' : 'disabled'}`}>
+              <div className="stepper-circle">3</div>
+              <span className="stepper-label">CONFIRMATION</span>
             </div>
           </div>
         </div>
@@ -825,9 +872,9 @@ function Checkout() {
         {/* ── Payment Processing Modal (M-Pesa STK & Card Processing) ── */}
         <PaymentProcessingModal
           isOpen={showPaymentModal}
-          paymentMethod={paymentMethod}
+          paymentMethod="mpesa"
           amount={total}
-          phone={mpesaPhone}
+          phone={useDifferentPhone && mpesaPhone ? mpesaPhone : (shippingInfo.phone || user?.phone || mpesaPhone)}
           orderId={createdOrderId}
           orderNumber={createdOrderNumber}
           onSuccess={() => {
@@ -838,12 +885,13 @@ function Checkout() {
           }}
           onFailure={(msg) => {
             setShowPaymentModal(false);
-            showNotification(msg, 'error');
-            logFailure(msg);
+            if (msg) showNotification(msg, 'error');
+            // User remains on Step 2 Payment - never forced into Paybill!
           }}
           onCancel={() => {
             setShowPaymentModal(false);
-            logFailure('User cancelled payment modal');
+            showNotification('Payment prompt closed. You can retry STK Push or choose another payment method.', 'info');
+            // User remains on Step 2 Payment - never forced into Paybill!
           }}
         />
 
@@ -1324,28 +1372,51 @@ function Checkout() {
             {/* POST-ORDER: PAYBILL INSTRUCTIONS SCREEN */}
             {createdPaybillOrder && (
               <div className="paybill-instructions-screen animated-fade-in">
-                <div className="paybill-success-badge-icon">
-                  <FaCheck />
+                <div className="paybill-success-badge-icon" style={{ background: '#FEF3C7', color: '#D97706' }}>
+                  <FaClock />
                 </div>
                 
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: '#FEF3C7', color: '#92400E', padding: '6px 14px', borderRadius: '9999px', fontSize: '12px', fontWeight: 700, marginBottom: '14px' }}>
-                  <FaClock /> {reportSubmitted ? 'Payment Reported — Awaiting Verification' : 'Awaiting Payment'}
+                  <FaClock /> {reportSubmitted ? 'Payment Reported — Awaiting Verification' : 'Awaiting Payment Verification'}
                 </div>
 
-                <h2 className="paybill-screen-title">Your order is reserved. One step left.</h2>
+                <h2 className="paybill-screen-title">Order Reserved — Verification Required</h2>
                 <p className="paybill-screen-subtitle">
-                  Complete your M-Pesa payment using the details below. Once our team verifies your payment, we'll confirm your order and begin preparing your coffee.
+                  Your highland beans are reserved for 24 hours. Your official order confirmation will be issued once your M-Pesa payment is verified.
                 </p>
 
                 {/* Prominent Reference Pill */}
-                <div style={{ display: 'flex', justifyContent: 'center', gap: '16px', flexWrap: 'wrap', marginBottom: '24px' }}>
+                <div style={{ display: 'flex', justifyContent: 'center', gap: '16px', flexWrap: 'wrap', marginBottom: '20px' }}>
                   <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', padding: '10px 18px', borderRadius: '12px', textAlign: 'left' }}>
-                    <span style={{ display: 'block', fontSize: '11px', color: '#64748B', textTransform: 'uppercase', fontWeight: 700 }}>Order Number</span>
+                    <span style={{ display: 'block', fontSize: '11px', color: '#64748B', textTransform: 'uppercase', fontWeight: 700 }}>Reservation ID</span>
                     <strong style={{ fontSize: '16px', color: '#0F172A', fontFamily: 'monospace' }}>#{createdPaybillOrder.orderNumber}</strong>
                   </div>
                   <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', padding: '10px 18px', borderRadius: '12px', textAlign: 'left' }}>
                     <span style={{ display: 'block', fontSize: '11px', color: '#64748B', textTransform: 'uppercase', fontWeight: 700 }}>Total Due</span>
                     <strong style={{ fontSize: '16px', color: '#EA580C', fontWeight: 800 }}>KES {displayTotal.toLocaleString()}</strong>
+                  </div>
+                </div>
+
+                {/* Switcher Bar: Pay via STK instead OR change method */}
+                <div className="paybill-switch-bar">
+                  <div className="paybill-switch-info">
+                    <span>⚡ <strong>Prefer automatic confirmation?</strong> Pay instantly via M-Pesa STK Prompt.</span>
+                  </div>
+                  <div className="paybill-switch-actions">
+                    <button
+                      type="button"
+                      className="paybill-stk-switch-btn"
+                      onClick={handlePayViaStkFromPaybill}
+                    >
+                      <FaMobileAlt /> Send STK Prompt to Phone
+                    </button>
+                    <button
+                      type="button"
+                      className="paybill-change-method-btn"
+                      onClick={handleCancelPaybillReservation}
+                    >
+                      ← Change Method
+                    </button>
                   </div>
                 </div>
 
@@ -1512,13 +1583,20 @@ function Checkout() {
                 </div>
 
                 <div className="paybill-notice-box">
-                  ⏳ <strong>Reservation Notice:</strong> Your fresh highland beans are reserved for <strong>{expiryHours} hours</strong>. Unpaid orders are cancelled automatically and stock is returned to our inventory if payment is not received.
+                  ⏳ <strong>Reservation Notice:</strong> Your fresh highland beans are reserved for <strong>{expiryHours} hours</strong>. Once your payment is verified, your order status changes to Confirmed and roasting begins.
                 </div>
 
                 <div className="paybill-actions-row">
                   <Link to={`/track-order/${createdPaybillOrder._id || createdPaybillOrder.orderNumber}`} className="paybill-track-btn">
-                    Track Order &amp; View Receipt &rarr;
+                    Check Verification Status &rarr;
                   </Link>
+                  <button
+                    type="button"
+                    className="paybill-cancel-link"
+                    onClick={handleCancelPaybillReservation}
+                  >
+                    ← Change Payment Method
+                  </button>
                 </div>
               </div>
             )}
@@ -1528,42 +1606,95 @@ function Checkout() {
               <div className="checkout-step-content animated-fade-in">
                 <h2 className="checkout-section-title">Payment options</h2>
 
-                {/* 2-Option Card Grid */}
+                {/* Payment Option Cards Grid */}
                 <div className="payment-options-cards-grid">
-                  {/* Option 1: Pay via Paybill (guided on WhatsApp) */}
+                  {/* Option 1: Lipa na M-Pesa STK Push (Till Prompt to Phone) */}
+                  {publicSettings?.payment?.paymentMethods?.mpesa !== false && (
+                    <div
+                      className={`payment-method-box ${paymentMethod === 'mpesa' ? 'selected' : ''}`}
+                      onClick={() => setPaymentMethod('mpesa')}
+                    >
+                      {paymentMethod === 'mpesa' && <div className="method-check-badge">✓</div>}
+                      <FaMobileAlt className="method-icon" style={{ color: '#16a34a' }} />
+                      <div className="method-text-col">
+                        <span className="method-name">M-PESA STK PUSH (TILL PROMPT)</span>
+                        <span className="method-desc" style={{ fontSize: '12px', color: '#64748b' }}>Instant prompt on your phone • Till: {tillName}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Option 2: Pay via Paybill (guided on WhatsApp) */}
                   <div
                     className={`payment-method-box ${paymentMethod === 'paybill' ? 'selected' : ''}`}
                     onClick={() => setPaymentMethod('paybill')}
                   >
                     {paymentMethod === 'paybill' && <div className="method-check-badge">✓</div>}
                     <FaWhatsapp className="method-icon" style={{ color: '#25D366' }} />
-                    <span className="method-name">PAY VIA PAYBILL (GUIDED ON WHATSAPP)</span>
+                    <div className="method-text-col">
+                      <span className="method-name">M-PESA PAYBILL (MANUAL TRANSFER)</span>
+                      <span className="method-desc" style={{ fontSize: '12px', color: '#64748b' }}>Paybill: {paybillNumber} • Acc: {paybillAccount}</span>
+                    </div>
                   </div>
 
-                  {/* Option 2: Cash on Delivery */}
+                  {/* Option 3: Cash on Delivery */}
                   {publicSettings?.payment?.paymentMethods?.cashOnDelivery === true && (
                     <div
                       className={`payment-method-box ${paymentMethod === 'cod' ? 'selected' : ''}`}
                       onClick={() => setPaymentMethod('cod')}
                     >
                       {paymentMethod === 'cod' && <div className="method-check-badge">✓</div>}
-                      <FaMoneyBillWave className="method-icon" />
-                      <span className="method-name">CASH ON DELIVERY</span>
+                      <FaMoneyBillWave className="method-icon" style={{ color: '#d97706' }} />
+                      <div className="method-text-col">
+                        <span className="method-name">CASH ON DELIVERY</span>
+                        <span className="method-desc" style={{ fontSize: '12px', color: '#64748b' }}>Pay upon safe arrival</span>
+                      </div>
                     </div>
                   )}
                 </div>
 
+                {/* ── Details for M-PESA STK PUSH (TILL NUMBER) ── */}
+                {paymentMethod === 'mpesa' && (
+                  <div className="chk-sleek-prompt-card animated-fade-in">
+                    <div className="chk-sleek-phone-row">
+                      <span className="chk-sleek-label">Prompt Phone:</span>
+                      <strong className="chk-sleek-phone">
+                        {useDifferentPhone && mpesaPhone ? mpesaPhone : (shippingInfo.phone || user?.phone || 'Your Phone')}
+                      </strong>
+                      <button
+                        type="button"
+                        className="chk-sleek-btn"
+                        onClick={() => setUseDifferentPhone(prev => !prev)}
+                      >
+                        {useDifferentPhone ? 'Use shipping number' : 'Change'}
+                      </button>
+                    </div>
+
+                    {useDifferentPhone && (
+                      <div className="chk-sleek-input-wrap">
+                        <input
+                          type="tel"
+                          className="chk-input"
+                          placeholder="e.g. 0712345678"
+                          value={mpesaPhone}
+                          onChange={(e) => setMpesaPhone(e.target.value)}
+                          autoFocus
+                        />
+                        {errors.mpesaPhone && <span className="chk-error-text">{errors.mpesaPhone}</span>}
+                      </div>
+                    )}
+
+                    <div className="chk-sleek-footer">
+                      <span>PIN prompt will appear on your phone upon clicking Place Order.</span>
+                      <span className="chk-sleek-badge">🔒 256-bit Daraja</span>
+                    </div>
+                  </div>
+                )}
+
                 {/* ── Details for PAY VIA PAYBILL ── */}
                 {paymentMethod === 'paybill' && (
-                  <div className="payment-instruction-box animated-fade-in" style={{ background: '#f8fafc', border: '1.5px solid #e2e8f0', borderRadius: '14px', padding: '18px 20px', marginTop: '16px' }}>
-                    <p style={{ margin: '0 0 8px', fontWeight: 700, color: '#0f172a', fontSize: '15px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      ☕ Easy M-Pesa Paybill Payment
-                    </p>
-                    <p style={{ margin: '0 0 12px', color: '#475569', fontSize: '13.5px', lineHeight: 1.6 }}>
-                      Your fresh coffee is safely reserved for you for <strong>24 hours</strong>. On the next screen, you’ll get our Paybill details (Paybill Name: <strong>Rerendet Farm</strong>, Business No: <strong>516600</strong>) and your Order Number to pay directly from your M-Pesa menu or app. We’ll confirm your payment and issue an official receipt right away!
-                    </p>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: '#ecfdf5', border: '1px solid #a7f3d0', padding: '6px 14px', borderRadius: '9999px', fontSize: '12.5px', color: '#065f46', fontWeight: 600 }}>
-                      <span>🔒 Safe &amp; verified · Instant digital receipt &amp; fast dispatch</span>
+                  <div className="chk-sleek-prompt-card paybill animated-fade-in">
+                    <div className="chk-sleek-footer" style={{ borderTop: 'none', paddingTop: 0, marginTop: 0 }}>
+                      <span>Paybill details and Order ID will be displayed on the next screen. Stock reserved for 24h.</span>
                     </div>
                   </div>
                 )}
@@ -1610,7 +1741,8 @@ function Checkout() {
                     <div className="summary-mini-item" key={idx}>
                       <img
                         src={item.image || item.images?.[0]?.url || item.product?.images?.[0]?.url || '/default-product.jpg'}
-                        alt={item.name || item.product?.name || 'Coffee item'}
+                        alt=""
+                        aria-hidden="true"
                         className="mini-item-img"
                       />
                       <div className="mini-item-info">
@@ -1674,6 +1806,10 @@ function Checkout() {
                       <><FaSync className="logo-spin" /> Processing...</>
                     ) : currentStep === 1 ? (
                       'PAYMENT DETAILS'
+                    ) : paymentMethod === 'mpesa' ? (
+                      `PAY VIA M-PESA STK (KES ${total.toLocaleString()})`
+                    ) : paymentMethod === 'paybill' ? (
+                      `PLACE ORDER & PAY VIA PAYBILL (KES ${total.toLocaleString()})`
                     ) : (
                       `PLACE ORDER (KES ${total.toLocaleString()})`
                     )}
@@ -1684,7 +1820,10 @@ function Checkout() {
                     <div className="accepted-cards-label">Accepted payment:</div>
                     <div className="accepted-cards-icons">
                       {publicSettings?.payment?.paymentMethods?.mpesa !== false && (
-                        <span className="card-pill-logo mpesa">M-PESA PAYBILL</span>
+                        <>
+                          <span className="card-pill-logo mpesa">M-PESA TILL / STK</span>
+                          <span className="card-pill-logo mpesa">M-PESA PAYBILL</span>
+                        </>
                       )}
                       {publicSettings?.payment?.paymentMethods?.cashOnDelivery === true && (
                         <span className="card-pill-logo generic">CASH ON DELIVERY</span>
@@ -1699,7 +1838,7 @@ function Checkout() {
                   <div className="tls-security-box">
                     <FaLock className="tls-icon" />
                     <p className="tls-text">
-                      Our checkout is secure and uses TLS throughout the checkout to protect your details.
+                      256-bit encrypted checkout with TLS protection.
                     </p>
                   </div>
 

@@ -280,7 +280,7 @@ userSchema.methods.changedPasswordAfter = function (JWTTimestamp) {
 };
 
 userSchema.methods.toJSON = function () {
-  const user = this.toObject();
+  const user = this.toObject({ getters: true });
   delete user.password;
   delete user.verificationCode;
   delete user.verificationCodeExpires;

@@ -200,9 +200,6 @@ const SessionLock = () => {
                                     <span className="timeout-user-name">
                                         {user.firstName} {user.lastName}
                                     </span>
-                                    <span className="timeout-user-email">
-                                        {user.email}
-                                    </span>
                                 </div>
                             </div>
                         )}
