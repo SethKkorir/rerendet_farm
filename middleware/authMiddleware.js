@@ -9,8 +9,101 @@ import {
   CUSTOMER_ACCESS_COOKIE
 } from '../utils/generateToken.js';
 import { SESSION_IDLE_TIMEOUT_MS } from '../config/tokenConfig.js';
+import { ensureGuestCartToken } from '../services/cartService.js';
 
 dotenv.config();
+
+const getRequestAccessToken = (req) => {
+  const authHeader = req.headers.authorization;
+  const authScope = (req.headers['x-auth-scope'] || '').toLowerCase();
+  const path = (req.originalUrl || req.path || '').toLowerCase();
+  const adminSegment = (process.env.ADMIN_PATH_SEGMENT || 'admin').toLowerCase();
+  const isAdminPath = path.includes('/api/admin') || path.includes(`/${adminSegment}`);
+  let token = null;
+
+  if (req.cookies) {
+    if (authScope === 'admin' || isAdminPath) {
+      token = req.cookies[ADMIN_ACCESS_COOKIE] || req.cookies.token;
+    } else {
+      token = req.cookies[CUSTOMER_ACCESS_COOKIE] || req.cookies[ADMIN_ACCESS_COOKIE] || req.cookies.token;
+    }
+  }
+
+  if (!token && authHeader?.startsWith('Bearer ')) {
+    token = authHeader.split(' ')[1];
+  }
+
+  return token;
+};
+
+const setAuthenticatedUser = async (req, token) => {
+  const decoded = verifyAccessToken(token);
+
+  if (decoded.fpt) {
+    const ip = getClientIp(req);
+    const userAgent = req.headers['user-agent'] || '';
+    const currentFpt = generateFingerprintHash(ip, userAgent);
+    if (decoded.fpt !== currentFpt) {
+      throw Object.assign(new Error('Session fingerprint verification failed. Re-authentication required.'), {
+        code: 'SESSION_FINGERPRINT_MISMATCH'
+      });
+    }
+  }
+
+  const decodedRole = (decoded.role || 'customer').toLowerCase();
+  const isAdminUser = ['admin', 'super-admin', 'super_admin', 'owner', 'fulfillment_staff'].includes(decodedRole);
+
+  if (isAdminUser && decoded.jti) {
+    const AdminSession = (await import('../models/AdminSession.js')).default;
+    const sessionDoc = await AdminSession.findOne({ jti: decoded.jti });
+    const lastActivityAt = sessionDoc?.lastActivityAt || sessionDoc?.createdAt;
+    if (
+      !sessionDoc ||
+      sessionDoc.isRevoked ||
+      !sessionDoc.expiresAt ||
+      Date.now() > sessionDoc.expiresAt.getTime() ||
+      !lastActivityAt ||
+      Date.now() - new Date(lastActivityAt).getTime() > SESSION_IDLE_TIMEOUT_MS
+    ) {
+      throw Object.assign(new Error('Session expired or was revoked. Please authenticate again.'), {
+        code: 'SESSION_EXPIRED'
+      });
+    }
+    AdminSession.updateOne({ jti: decoded.jti }, { $set: { lastActivityAt: new Date() } }).catch(console.error);
+  } else if (!isAdminUser && decoded.jti) {
+    const CustomerSession = (await import('../models/CustomerSession.js')).default;
+    const sessionDoc = await CustomerSession.findOne({ jti: decoded.jti, userId: decoded.userId });
+    const lastActivityAt = sessionDoc?.lastActivityAt || sessionDoc?.createdAt;
+    if (
+      !sessionDoc ||
+      sessionDoc.isRevoked ||
+      !sessionDoc.expiresAt ||
+      Date.now() > sessionDoc.expiresAt.getTime() ||
+      !lastActivityAt ||
+      Date.now() - new Date(lastActivityAt).getTime() > SESSION_IDLE_TIMEOUT_MS
+    ) {
+      throw Object.assign(new Error('Session expired or was revoked. Please authenticate again.'), {
+        code: 'SESSION_EXPIRED'
+      });
+    }
+    CustomerSession.updateOne({ jti: decoded.jti }, { $set: { lastActivityAt: new Date() } }).catch(console.error);
+  }
+
+  req.user = {
+    _id: decoded.userId,
+    id: decoded.userId,
+    email: decoded.email || '',
+    firstName: decoded.firstName || '',
+    lastName: decoded.lastName || '',
+    role: decodedRole,
+    userType: isAdminUser ? 'admin' : 'customer',
+    tokenVersion: decoded.tokenVersion || 0,
+    twoFactorEnabled: !!decoded.twoFactorEnabled,
+    isActive: true,
+    isVerified: true,
+    jti: decoded.jti || null
+  };
+};
 
 /**
  * Zero-Trust Authenticate Middleware
@@ -19,8 +112,6 @@ dotenv.config();
  * Identity & role are established ONLY from the verified token.
  */
 export const authenticate = asyncHandler(async (req, res, next) => {
-  let token = null;
-
   if (!process.env.JWT_SECRET) {
     console.error('❌ JWT_SECRET is not configured in auth middleware');
     return res.status(500).json({
@@ -29,27 +120,7 @@ export const authenticate = asyncHandler(async (req, res, next) => {
     });
   }
 
-  const authHeader = req.headers.authorization;
-  const authScope = (req.headers['x-auth-scope'] || '').toLowerCase();
-  const path = (req.originalUrl || req.path || '').toLowerCase();
-  const adminSegment = (process.env.ADMIN_PATH_SEGMENT || 'admin').toLowerCase();
-  const isAdminPath = path.includes('/api/admin') || path.includes(`/${adminSegment}`);
-
-  // 1. Inspect role-isolated HttpOnly cookies
-  if (req.cookies) {
-    if (authScope === 'admin' || isAdminPath) {
-      // Prioritize admin session cookie for admin scope or admin routes
-      token = req.cookies[ADMIN_ACCESS_COOKIE] || req.cookies.token;
-    } else {
-      // For storefront/customer routes: accept customer token, or admin token if store owner/admin is shopping
-      token = req.cookies[CUSTOMER_ACCESS_COOKIE] || req.cookies[ADMIN_ACCESS_COOKIE] || req.cookies.token;
-    }
-  }
-
-  // 2. Authorization Bearer header fallback (programmatic API clients)
-  if (!token && authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.split(' ')[1];
-  }
+  const token = getRequestAccessToken(req);
 
   if (!token) {
     return res.status(401).json({
@@ -60,87 +131,8 @@ export const authenticate = asyncHandler(async (req, res, next) => {
   }
 
   try {
-    const decoded = verifyAccessToken(token);
-
-    // Validate session fingerprint (anti-session-hijacking)
-    if (decoded.fpt) {
-      const ip = getClientIp(req);
-      const userAgent = req.headers['user-agent'] || '';
-      const currentFpt = generateFingerprintHash(ip, userAgent);
-
-      if (decoded.fpt !== currentFpt) {
-        console.warn(`🚨 [Session Hijacking Attempt] Fingerprint mismatch! IP: ${ip} | User-Agent: ${userAgent}`);
-        return res.status(401).json({
-          success: false,
-          code: 'SESSION_FINGERPRINT_MISMATCH',
-          message: 'Session fingerprint verification failed. Re-authentication required.'
-        });
-      }
-    }
-
-    const decodedRole = (decoded.role || 'customer').toLowerCase();
-    const isAdminUser = ['admin', 'super-admin', 'super_admin', 'owner', 'fulfillment_staff'].includes(decodedRole);
-
-    // Validate the active session and enforce the idle timeout for customers and admins.
-    if (isAdminUser && decoded.jti) {
-      const AdminSession = (await import('../models/AdminSession.js')).default;
-      const sessionDoc = await AdminSession.findOne({ jti: decoded.jti });
-      const lastActivityAt = sessionDoc?.lastActivityAt || sessionDoc?.createdAt;
-      if (
-        !sessionDoc ||
-        sessionDoc.isRevoked ||
-        !sessionDoc.expiresAt ||
-        Date.now() > sessionDoc.expiresAt.getTime() ||
-        !lastActivityAt ||
-        Date.now() - new Date(lastActivityAt).getTime() > SESSION_IDLE_TIMEOUT_MS
-      ) {
-        return res.status(401).json({
-          success: false,
-          code: 'SESSION_EXPIRED',
-          message: 'Session expired or was revoked. Please authenticate again.'
-        });
-      }
-
-      AdminSession.updateOne({ jti: decoded.jti }, { $set: { lastActivityAt: new Date() } }).catch(console.error);
-    } else if (!isAdminUser && decoded.jti) {
-      const CustomerSession = (await import('../models/CustomerSession.js')).default;
-      const sessionDoc = await CustomerSession.findOne({ jti: decoded.jti, userId: decoded.userId });
-      const lastActivityAt = sessionDoc?.lastActivityAt || sessionDoc?.createdAt;
-      if (
-        !sessionDoc ||
-        sessionDoc.isRevoked ||
-        !sessionDoc.expiresAt ||
-        Date.now() > sessionDoc.expiresAt.getTime() ||
-        !lastActivityAt ||
-        Date.now() - new Date(lastActivityAt).getTime() > SESSION_IDLE_TIMEOUT_MS
-      ) {
-        return res.status(401).json({
-          success: false,
-          code: 'SESSION_EXPIRED',
-          message: 'Session expired or was revoked. Please authenticate again.'
-        });
-      }
-
-      CustomerSession.updateOne({ jti: decoded.jti }, { $set: { lastActivityAt: new Date() } }).catch(console.error);
-    }
-
-    // Server is the root of trust: role is set strictly from verified token
-    req.user = {
-      _id: decoded.userId,
-      id: decoded.userId,
-      email: decoded.email || '',
-      firstName: decoded.firstName || '',
-      lastName: decoded.lastName || '',
-      role: decodedRole,
-      userType: isAdminUser ? 'admin' : 'customer',
-      tokenVersion: decoded.tokenVersion || 0,
-      twoFactorEnabled: !!decoded.twoFactorEnabled,
-      isActive: true,
-      isVerified: true,
-      jti: decoded.jti || null
-    };
-
-    next();
+    await setAuthenticatedUser(req, token);
+    return next();
   } catch (error) {
     if (error.name === 'TokenExpiredError') {
       return res.status(401).json({
@@ -149,12 +141,62 @@ export const authenticate = asyncHandler(async (req, res, next) => {
         message: 'Access token has expired'
       });
     }
+    if (error.code === 'SESSION_FINGERPRINT_MISMATCH') {
+      return res.status(401).json({
+        success: false,
+        code: error.code,
+        message: error.message
+      });
+    }
+    if (error.code === 'SESSION_EXPIRED') {
+      return res.status(401).json({
+        success: false,
+        code: error.code,
+        message: error.message
+      });
+    }
     return res.status(401).json({
       success: false,
       code: 'INVALID_TOKEN',
       message: 'Invalid or tampered authentication token'
     });
   }
+});
+
+export const optionalAuth = asyncHandler(async (req, res, next) => {
+  req.user = undefined;
+  const token = getRequestAccessToken(req);
+  if (token) {
+    if (!process.env.JWT_SECRET) {
+      return res.status(500).json({
+        success: false,
+        message: 'Server configuration error - JWT_SECRET missing'
+      });
+    }
+    try {
+      await setAuthenticatedUser(req, token);
+      return next();
+    } catch (error) {
+      if (
+        error.name === 'JsonWebTokenError' ||
+        error.name === 'TokenExpiredError' ||
+        error.name === 'NotBeforeError' ||
+        error.code === 'SESSION_FINGERPRINT_MISMATCH' ||
+        error.code === 'SESSION_EXPIRED'
+      ) {
+        req.user = undefined;
+      } else {
+        return next(error);
+      }
+      if (error.code === 'SESSION_FINGERPRINT_MISMATCH') {
+        console.warn('Optional customer authentication rejected a mismatched session fingerprint.');
+      }
+    }
+  }
+
+  const tokenForGuest = ensureGuestCartToken(req, res);
+  req.guest = { token: tokenForGuest };
+  return next();
 });
 
 /**

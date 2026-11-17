@@ -69,6 +69,7 @@ import { OAuth2Client } from 'google-auth-library';
 import { validatePasswordSecurely, checkPasswordHistory } from '../utils/passwordValidator.js';
 import PasswordRecovery from '../models/PasswordRecovery.js';
 import redisClient from '../config/redis.js';
+import { clearGuestCartCookie, mergeGuestCartIntoUser } from '../services/cartService.js';
 
 const lookupCountryByIp = (ip) => {
   const ipCountryMap = {
@@ -97,6 +98,12 @@ const createSession = async (req, res, user, replacingJti = null) => {
   const userAgent = req ? (req.headers['user-agent'] || 'Unknown') : 'Unknown';
 
   const isUserAdmin = user.role === 'admin' || user.role === 'super-admin' || user.role === 'super_admin' || user.role === 'owner' || user.role === 'fulfillment_staff' || user.userType === 'admin';
+  const guestCartToken = !isUserAdmin ? req.cookies?.guest_token : null;
+
+  if (guestCartToken) {
+    await mergeGuestCartIntoUser(user._id, guestCartToken);
+    clearGuestCartCookie(res);
+  }
 
   const accessToken = generateAccessToken(
     user._id,
@@ -626,8 +633,6 @@ const registerCustomer = asyncHandler(async (req, res) => {
   await newUser.save({ validateBeforeSave: false });
 
   try {
-
-
     // Fetch store logo for email
     let logoUrl;
     try {
@@ -645,28 +650,39 @@ const registerCustomer = asyncHandler(async (req, res) => {
       subject: `Verify Your Email - Rerendet Coffee`,
       html: emailHtml
     });
-
-
-
-    res.status(201).json({
-      success: true,
-      message: 'Registration successful! Please check your email for verification.',
-      data: {
-        id: newUser._id,
-        email: newUser.email,
-        firstName: newUser.firstName,
-        lastName: newUser.lastName,
-        phone: newUser.phone,
-        userType: newUser.userType
-      }
-    });
-
   } catch (error) {
     console.error('❌ Email sending failed:', error);
     await User.findByIdAndDelete(newUser._id);
     res.status(500);
     throw new Error('Registration failed: Could not send verification email. Please try again.');
   }
+
+  if (req.cookies?.guest_token) {
+    try {
+      await mergeGuestCartIntoUser(newUser._id, req.cookies.guest_token);
+      clearGuestCartCookie(res);
+    } catch (error) {
+      console.error('Registration guest-cart merge failed:', error.message);
+      return res.status(error.statusCode || 503).json({
+        success: false,
+        code: 'CART_MERGE_UNAVAILABLE',
+        message: 'Your account was created, but your cart could not be merged yet. Your guest cart has been preserved; sign in after email verification to retry.'
+      });
+    }
+  }
+
+  res.status(201).json({
+    success: true,
+    message: 'Registration successful! Please check your email for verification.',
+    data: {
+      id: newUser._id,
+      email: newUser.email,
+      firstName: newUser.firstName,
+      lastName: newUser.lastName,
+      phone: newUser.phone,
+      userType: newUser.userType
+    }
+  });
 });
 
 // Google Login

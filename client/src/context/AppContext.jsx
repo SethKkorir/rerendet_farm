@@ -83,6 +83,7 @@ export function AppProvider({ children }) {
       return [];
     }
   });
+  const cartHydratedRef = useRef(false);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -344,7 +345,8 @@ export function AppProvider({ children }) {
 
     return serverCart.map(item => {
       const p = item.product || {};
-      let itemPrice = item.price || p.price || 0;
+      const baseProductId = p._id || item.product;
+      let itemPrice = item.price ?? p.price ?? 0;
 
       // Ensure we get the correct price for the saved size if possible
       if (p.sizes && p.sizes.length > 0) {
@@ -355,13 +357,16 @@ export function AppProvider({ children }) {
       }
 
       return {
-        _id: p._id || item.product,
-        productId: p._id || item.product,
-        name: p.name || 'Unknown Product',
+        _id: baseProductId,
+        productId: baseProductId,
+        name: item.name || p.name || 'Unknown Product',
         price: itemPrice,
-        quantity: item.quantity || 1,
+        quantity: item.quantity || item.qty || 1,
         size: item.size || '250g',
-        itemTotal: itemPrice * (item.quantity || 1),
+        grind: item.grind,
+        itemTotal: itemPrice * (item.quantity || item.qty || 1),
+        availableStock: item.availableStock,
+        inStock: item.inStock,
         images: p.images || [],
         category: p.category,
         roastLevel: p.roastLevel,
@@ -411,43 +416,7 @@ export function AppProvider({ children }) {
       } catch (_) { }
     }
 
-    // Restore and Merge cart ONLY for customers (administrators do not have a customer cart)
-    if (effectiveType === 'customer') {
-      setCartState(prevLocalCart => {
-        const serverCart = (userData.cart && Array.isArray(userData.cart)) ? formatServerCart(userData.cart) : [];
-
-        // If no server cart, stick with local
-        if (serverCart.length === 0) return prevLocalCart;
-
-        // If no local cart, use server cart
-        if (prevLocalCart.length === 0) return serverCart;
-
-        // Merge: Combine both, prioritising server items but adding unique local items
-        const mergedCart = [...serverCart];
-
-        prevLocalCart.forEach(localItem => {
-          const existingIndex = mergedCart.findIndex(si =>
-            (si.productId === localItem.productId || si._id === localItem._id) &&
-            si.size === localItem.size
-          );
-
-          if (existingIndex > -1) {
-            // If exists in both, sum quantities
-            mergedCart[existingIndex].quantity += localItem.quantity;
-            mergedCart[existingIndex].itemTotal = mergedCart[existingIndex].quantity * mergedCart[existingIndex].price;
-          } else {
-            // New guest item not on server yet
-            mergedCart.push(localItem);
-          }
-        });
-
-        // Sync merged cart BACK to server immediately
-        apiSyncCart({ cart: mergedCart }).catch(err => console.error('Initial merged cart sync failed:', err));
-
-        return mergedCart;
-      });
-    }
-  }, [formatServerCart]);
+  }, []);
 
 
 
@@ -599,15 +568,8 @@ export function AppProvider({ children }) {
       const grindText = finalGrind ? ` [${finalGrind}]` : '';
       showSuccess(`Added ${quantity} ${product.name}${sizeText}${grindText} to cart`);
 
-      // Sync with server if logged in
-      if (token) {
-        setCartState(currentCart => {
-          apiSyncCart({ cart: currentCart }).catch(err => console.error('Cart sync failed:', err));
-          return currentCart;
-        });
-      }
     }
-  }, [showSuccess, showError, token]);
+  }, [showSuccess, showError]);
 
   const removeFromCart = useCallback((productId, size = null, grind = null) => {
     setCartState(prevCart => {
@@ -626,14 +588,7 @@ export function AppProvider({ children }) {
     });
     showInfo('Product removed from cart');
 
-    // Sync with server if logged in
-    if (token) {
-      setCartState(currentCart => {
-        apiSyncCart({ cart: currentCart }).catch(err => console.error('Cart sync failed:', err));
-        return currentCart;
-      });
-    }
-  }, [showInfo, token]);
+  }, [showInfo]);
 
   const updateCartQuantity = useCallback((productId, quantity, size = null, grind = null) => {
     if (quantity <= 0) {
@@ -664,25 +619,14 @@ export function AppProvider({ children }) {
       });
     });
 
-    // Sync with server if logged in
-    if (token) {
-      setCartState(currentCart => {
-        apiSyncCart({ cart: currentCart }).catch(err => console.error('Cart sync failed:', err));
-        return currentCart;
-      });
-    }
-  }, [removeFromCart, token, showError, showInfo]);
+  }, [removeFromCart, showError, showInfo]);
 
   const clearCart = useCallback(() => {
     setCartState([]);
     console.log('🛒 Cart cleared');
     showInfo('Cart cleared');
 
-    // Sync with server if logged in
-    if (token) {
-      apiSyncCart({ cart: [] }).catch(err => console.error('Cart sync failed:', err));
-    }
-  }, [showInfo, token]);
+  }, [showInfo]);
 
   const getCartTotal = useCallback(() => {
     return cart.reduce((total, item) => total + (item.price * item.quantity), 0);
@@ -720,9 +664,6 @@ export function AppProvider({ children }) {
 
           setCartState(prevCart => {
             const cleanCart = prevCart.filter(item => !removedIds.has(item._id.toString()));
-            if (token) {
-              apiSyncCart({ cart: cleanCart }).catch(err => console.error('Cart sync failed:', err));
-            }
             return cleanCart;
           });
 
@@ -925,6 +866,10 @@ export function AppProvider({ children }) {
     try {
       const customerData = { ...userData, userType: 'customer' };
       const response = await API.post('/auth/customer/register', customerData);
+      if (response.data?.success) {
+        cartHydratedRef.current = false;
+        setCartState([]);
+      }
       showSuccess('Registration successful! Please check your email for verification.');
       return response.data;
     } catch (error) {
@@ -1533,10 +1478,84 @@ export function AppProvider({ children }) {
     };
   }, [clearAuth, setAuth, fetchPublicSettings]);
 
-  // Save cart to localStorage
   useEffect(() => {
-    localStorage.setItem('cart', JSON.stringify(cart));
-  }, [cart]);
+    try {
+      localStorage.setItem('cart', JSON.stringify(cart));
+    } catch (error) {
+      console.error('Error saving cart to localStorage:', error);
+    }
+
+    if (!cartHydratedRef.current) return undefined;
+    const timer = setTimeout(async () => {
+      try {
+        const response = await apiSyncCart({
+          items: cart.map(item => ({
+            productId: item.productId || item._id,
+            qty: item.quantity,
+            size: item.size,
+            grind: item.grind
+          }))
+        });
+        const savedItems = response.data?.data?.items || [];
+        const savedCart = formatServerCart(savedItems);
+        const signature = items => JSON.stringify(items.map(item => [
+          item._id,
+          item.size,
+          item.grind || '',
+          item.quantity,
+          item.price,
+          item.availableStock
+        ]));
+        if (signature(savedCart) !== signature(cart)) {
+          setCartState(savedCart);
+        }
+      } catch (error) {
+        console.error('Cart synchronization failed:', error);
+        showError(error.response?.data?.message || 'Your cart could not be saved. Please try again.');
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [cart, formatServerCart, showError]);
+
+  useEffect(() => {
+    if (authLoading) return undefined;
+    let active = true;
+    const localCart = cart;
+
+    const loadCart = async () => {
+      try {
+        const response = await apiGetCart();
+        const serverItems = response.data?.data?.items || [];
+        if (serverItems.length > 0 || localCart.length === 0) {
+          if (active) setCartState(formatServerCart(serverItems));
+        } else {
+          const synced = await apiSyncCart({
+            items: localCart.map(item => ({
+              productId: item.productId || item._id,
+              qty: item.quantity,
+              size: item.size,
+              grind: item.grind
+            }))
+          });
+          if (active) {
+            setCartState(formatServerCart(synced.data?.data?.items || []));
+          }
+        }
+      } catch (error) {
+        console.error('Cart initialization failed:', error);
+        if (active) {
+          showError(error.response?.data?.message || 'Your saved cart could not be loaded.');
+        }
+      } finally {
+        if (active) cartHydratedRef.current = true;
+      }
+    };
+
+    loadCart();
+    return () => {
+      active = false;
+    };
+  }, [authLoading, user?._id, formatServerCart, showError]);
 
 
 

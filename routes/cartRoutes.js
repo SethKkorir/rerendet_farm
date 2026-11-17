@@ -3,18 +3,18 @@ import express from 'express';
 import {
   getCart,
   addToCart,
+  syncCart,
   updateCartItem,
   removeFromCart,
   clearCart,
   getCartSummary,
   mergeCarts
 } from '../controllers/cartController.js';
-import { protect } from '../middleware/authMiddleware.js';
+import { optionalAuth } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
 
-// Apply protect middleware to all routes
-router.use(protect);
+router.use(optionalAuth);
 
 router.route('/')
   .get(getCart)
@@ -25,6 +25,9 @@ router.route('/summary')
 
 router.route('/items')
   .post(addToCart);
+
+router.route('/sync')
+  .post(syncCart);
 
 router.route('/merge')
   .post(mergeCarts);

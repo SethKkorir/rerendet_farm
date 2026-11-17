@@ -229,8 +229,8 @@ export const setDefaultAddress = (id) => API.put(`/auth/addresses/${id}/default`
 export const changePassword = (payload) => API.put('/auth/change-password', payload);
 export const deleteAccount = (payload) => API.delete('/auth/profile', { data: payload });
 export const getMyOrders = (params) => API.get('/orders/my', { params });
-export const getCart = () => API.get('/auth/cart');
-export const syncCart = (payload) => API.post('/auth/cart', payload);
+export const getCart = () => API.get('/cart');
+export const syncCart = (payload) => API.post('/cart/sync', payload);
 
 // ---- Admin Routes ----
 export const getDashboardStats = (params) => API.get('/admin/dashboard/stats', { params });

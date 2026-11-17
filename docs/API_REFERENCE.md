@@ -264,7 +264,53 @@ All API paths listed are relative to the root backend URL, prefixed with `/api`.
 
 ---
 
-### 4.3. Payment Operations (`/api/payments`)
+### 4.3. Customer Cart (`/api/cart`)
+
+Cart routes accept an authenticated customer or a guest. On the first cart request,
+the server issues a random `guest_token` cookie (`HttpOnly`, `SameSite=Lax`, 30-day
+expiry; `Secure` in production). Guest carts use `cart:<guest-token>` in Redis;
+customer carts use `cart:user:<user-id>`. Redis stores product/variant identifiers
+and quantities only. Product prices and available stock are loaded from MongoDB
+when the cart is returned.
+
+#### `GET /cart`
+*   **Access**: Optional authentication
+*   **Success Response (200 OK)**: Returns hydrated cart items, current server prices,
+    current stock, item count, and subtotal.
+
+#### `POST /cart/sync`
+*   **Access**: Optional authentication
+*   **Body**:
+    ```json
+    {
+      "items": [
+        {
+          "productId": "603d2e1f4f1a2c3d4e5f6g7b",
+          "qty": 2,
+          "size": "250g",
+          "grind": "Beans"
+        }
+      ]
+    }
+    ```
+*   **Notes**: `size` and `grind` identify a validated catalog variant; they are
+    encoded into the server-side cart identifier. Client-supplied prices and names
+    are ignored. Quantities are validated and capped against current stock.
+
+#### `POST /cart/items`, `PUT /cart/items/:itemId`, `DELETE /cart/items/:itemId`, `DELETE /cart`
+*   **Access**: Optional authentication
+*   **Notes**: Add, update, remove, or clear cart items. Successful responses return
+    the cart rehydrated from current catalog data.
+
+#### `POST /cart/merge`
+*   **Access**: Authenticated user
+*   **Notes**: Merges the server-held guest cart into the user's cart. Login and
+    registration also perform this merge automatically; client-supplied cart data
+    is not used as the guest-cart source.
+
+---
+
+### 4.4. Payment Operations (`/api/payments`)
 
 #### `POST /payments/mpesa/stk`
 *   **Access**: Protected
@@ -297,7 +343,7 @@ All API paths listed are relative to the root backend URL, prefixed with `/api`.
 
 ---
 
-### 4.4. Catalog Administration (`/api/products`)
+### 4.5. Catalog Administration (`/api/products`)
 
 #### `GET /products`
 *   **Access**: Public
