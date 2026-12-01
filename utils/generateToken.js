@@ -148,10 +148,8 @@ export const clearAllAuthCookies = (res) => {
 
 // ── Admin Session Cookies ──────────────────────────────────────────────────
 export const setAdminCookies = (res, accessToken, refreshToken) => {
-  // Clear any existing customer session or stale legacy cookies first
+  // Keep admin cookies strictly isolated from customer cookies; only clear legacy shared cookies
   const opts = getAuthCookieOptions();
-  res.clearCookie(CUSTOMER_ACCESS_COOKIE, opts);
-  res.clearCookie(CUSTOMER_REFRESH_COOKIE, opts);
   res.clearCookie('token', opts);
   res.clearCookie('refreshToken', opts);
 
@@ -173,10 +171,8 @@ export const clearAdminCookies = (res) => {
 
 // ── Customer Session Cookies ───────────────────────────────────────────────
 export const setCustomerCookies = (res, accessToken, refreshToken) => {
-  // Clear any existing admin session or stale legacy cookies first
+  // Keep customer cookies strictly isolated from admin cookies; only clear legacy shared cookies
   const opts = getAuthCookieOptions();
-  res.clearCookie(ADMIN_ACCESS_COOKIE, opts);
-  res.clearCookie(ADMIN_REFRESH_COOKIE, opts);
   res.clearCookie('token', opts);
   res.clearCookie('refreshToken', opts);
 

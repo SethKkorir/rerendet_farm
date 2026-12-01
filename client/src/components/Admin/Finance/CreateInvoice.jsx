@@ -1,4 +1,4 @@
-// client/src/components/Admin/Finance/CreateInvoice.jsx — Streamlined Farm Commercial Invoice Creator
+// client/src/components/Admin/Finance/CreateInvoice.jsx — Versatile Invoice Creator (Rerendet & Custom Business)
 import React, { useState, useContext, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AppContext } from '../../../context/AppContext';
@@ -11,67 +11,68 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronUp,
-  RotateCcw,
-  Sparkles,
   Upload,
-  CheckCircle2,
-  FileCheck
+  FileCheck,
+  Building2,
+  Coffee
 } from 'lucide-react';
 import '../../Checkout/OrderReceipt.css';
 import './CreateInvoice.css';
 
-// 4x4 gold dot grid matching exact email & storefront Liceria design
-const DotGrid = ({ className = '' }) => (
-  <div className={`or-dot-grid ${className}`} aria-hidden="true">
-    {Array.from({ length: 16 }).map((_, i) => (
-      <span key={i} />
-    ))}
-  </div>
-);
-
-// Versatile farm presets spanning coffee, harvest produce, honey, macadamia, and nursery seedlings
-const FARM_PRODUCT_PRESETS = [
-  { name: 'Rerendet AA Medium Roast (500g)', unitPrice: 1800, category: 'Coffee' },
-  { name: 'Highland Peaberry Roast (250g)', unitPrice: 1400, category: 'Coffee' },
-  { name: 'Bulk Roasted Beans (1kg Bag)', unitPrice: 3200, category: 'Coffee' },
-  { name: 'Hass Avocados (Per Crate / 15kg)', unitPrice: 2200, category: 'Produce' },
-  { name: 'Raw Organic Farm Honey (1kg Jar)', unitPrice: 1500, category: 'Farm Produce' },
-  { name: 'Premium Macadamia Nuts (1kg Pack)', unitPrice: 1800, category: 'Farm Produce' },
-  { name: 'Ruptured Parchment Coffee (Bulk kg)', unitPrice: 900, category: 'Raw Coffee' },
-  { name: 'Grafted Coffee Seedlings (Batch of 50)', unitPrice: 5000, category: 'Nursery' },
-  { name: 'Farm Roastery Tour & Tasting (Per Person)', unitPrice: 2500, category: 'Agro-Tourism' }
+const RERENDET_PRESETS = [
+  { name: 'Rerendet AA Medium Roast (500g)', unitPrice: 1800 },
+  { name: 'Highland Peaberry Roast (250g)', unitPrice: 1400 },
+  { name: 'Bulk Roasted Beans (1kg Bag)', unitPrice: 3200 },
+  { name: 'Hass Avocados (Per Crate / 15kg)', unitPrice: 2200 },
+  { name: 'Raw Organic Farm Honey (1kg Jar)', unitPrice: 1500 },
+  { name: 'Premium Macadamia Nuts (1kg Pack)', unitPrice: 1800 },
+  { name: 'Grafted Coffee Seedlings (Batch of 50)', unitPrice: 5000 }
 ];
+
+const CURRENCIES = ['KES', 'USD', 'EUR', 'GBP'];
 
 const CreateInvoice = () => {
   const { showAlert, publicSettings } = useContext(AppContext);
   const navigate = useNavigate();
   const invoicePrintRef = useRef(null);
-  const fileInputRef = useRef(null);
+  const sigInputRef = useRef(null);
+  const logoInputRef = useRef(null);
+
+  const store = publicSettings?.store || {};
+  const paymentCfg = publicSettings?.payment || {};
+  const defaultRerendetPayInstructions = `M-Pesa Paybill ${paymentCfg.paybillNumber || '516600'} · Account ${paymentCfg.paybillAccount || '934558'}`;
 
   const [submitting, setSubmitting] = useState(false);
   const [showExtraClientDetails, setShowExtraClientDetails] = useState(false);
 
-  // Auto-fetch signature from Settings
-  const defaultSettingsSignature = publicSettings?.store?.signature || '';
-  const defaultSignatoryName = publicSettings?.store?.signatoryName || 'Authorized Farm Signatory';
+  // Issuer mode: 'rerendet' or 'custom' (any external / personal / other business)
+  const [issuerMode, setIssuerMode] = useState('rerendet');
+  const [customIssuer, setCustomIssuer] = useState({
+    name: '',
+    tagline: '',
+    email: '',
+    phone: '',
+    address: '',
+    kraPin: '',
+    logo: ''
+  });
 
-  const [signatureImage, setSignatureImage] = useState(defaultSettingsSignature);
-  const [signatoryName, setSignatoryName] = useState(defaultSignatoryName);
+  // Signature
+  const [signatureImage, setSignatureImage] = useState(store.signature || '');
+  const [signatoryName, setSignatoryName] = useState(store.signatoryName || 'Authorized Signatory');
 
-  // Keep synced if publicSettings load asynchronously
   useEffect(() => {
-    if (publicSettings?.store?.signature && !signatureImage) {
-      setSignatureImage(publicSettings.store.signature);
+    if (issuerMode === 'rerendet') {
+      if (store.signature && !signatureImage) setSignatureImage(store.signature);
+      if (store.signatoryName && signatoryName === 'Authorized Signatory') setSignatoryName(store.signatoryName);
     }
-    if (publicSettings?.store?.signatoryName && signatoryName === 'Authorized Farm Signatory') {
-      setSignatoryName(publicSettings.store.signatoryName);
-    }
-  }, [publicSettings]);
+  }, [store.signature, store.signatoryName]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Invoice Number & Dates
+  // Invoice Number, Currency & Dates
   const [invoiceNumber, setInvoiceNumber] = useState(
     () => `INV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`
   );
+  const [currency, setCurrency] = useState('KES');
   const [issueDate, setIssueDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [dueDate, setDueDate] = useState(() => {
     const d = new Date();
@@ -79,7 +80,7 @@ const CreateInvoice = () => {
     return d.toISOString().split('T')[0];
   });
 
-  // Client Details (Simple by default)
+  // Client Details
   const [client, setClient] = useState({
     name: '',
     phone: '',
@@ -91,109 +92,154 @@ const CreateInvoice = () => {
     country: 'Kenya'
   });
 
-  // Line items state
+  // Line items
   const [items, setItems] = useState([
-    {
-      id: 1,
-      name: 'Rerendet AA Medium Roast (500g)',
-      quantity: 5,
-      unitPrice: 1800
-    }
+    { id: 1, name: '', description: '', quantity: 1, unitPrice: 0 }
   ]);
 
   // Financials & Payment
-  const [taxRate, setTaxRate] = useState(0); // Default to 0% for simple farm sales, can toggle to 16%
+  const [taxRate, setTaxRate] = useState(0);
   const [shippingCost, setShippingCost] = useState(0);
   const [discount, setDiscount] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState('MPESA');
-  const [paymentInstructions, setPaymentInstructions] = useState(
-    'M-Pesa Till: 5412345 (Rerendet Coffee Farm) | Bank: Equity Bank, Acc: 01402938471'
-  );
-  const [notes, setNotes] = useState(
-    'Harvested & processed fresh at Rerendet Farm, Bomet. Thank you for your partnership!'
-  );
+  const [paymentInstructions, setPaymentInstructions] = useState(defaultRerendetPayInstructions);
+  const [notes, setNotes] = useState('');
+
+  // Switch between Rerendet and Custom Business cleanly
+  const handleSwitchIssuerMode = (mode) => {
+    if (mode === issuerMode) return;
+    setIssuerMode(mode);
+    if (mode === 'custom') {
+      // Clear Rerendet-only defaults so nothing Rerendet leaks into an unrelated invoice
+      if (paymentInstructions === defaultRerendetPayInstructions) {
+        setPaymentInstructions('');
+      }
+      if (signatureImage === store.signature) {
+        setSignatureImage('');
+      }
+      if (signatoryName === (store.signatoryName || 'Authorized Signatory')) {
+        setSignatoryName('');
+      }
+    } else {
+      if (!paymentInstructions.trim()) {
+        setPaymentInstructions(defaultRerendetPayInstructions);
+      }
+      if (!signatureImage && store.signature) {
+        setSignatureImage(store.signature);
+      }
+      if (!signatoryName.trim()) {
+        setSignatoryName(store.signatoryName || 'Authorized Signatory');
+      }
+    }
+  };
 
   // Calculations
   const subtotal = items.reduce(
     (acc, it) => acc + (Number(it.quantity) || 0) * (Number(it.unitPrice) || 0),
     0
   );
-  const taxAmount = taxRate > 0 ? Math.round((subtotal * Number(taxRate)) / 100) : 0;
-  const grandTotal = Math.max(0, subtotal + taxAmount + Number(shippingCost || 0) - Number(discount || 0));
+  const taxAmount = Number(taxRate) > 0 ? Math.round((subtotal * Number(taxRate)) / 100) : 0;
+  const grandTotal = Math.max(
+    0,
+    subtotal + taxAmount + Number(shippingCost || 0) - Number(discount || 0)
+  );
+
+  const fmt = (n) =>
+    (Number(n) || 0).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const handleAddItem = (preset = null) => {
     const newItem = preset
-      ? { id: Date.now(), name: preset.name, quantity: 1, unitPrice: preset.unitPrice }
-      : { id: Date.now(), name: '', quantity: 1, unitPrice: 0 };
-    setItems((prev) => [...prev, newItem]);
+      ? { id: Date.now() + Math.random(), name: preset.name, description: '', quantity: 1, unitPrice: preset.unitPrice }
+      : { id: Date.now() + Math.random(), name: '', description: '', quantity: 1, unitPrice: 0 };
+
+    setItems((prev) => {
+      // Replace the single blank starter row if using a quick preset
+      if (preset && prev.length === 1 && !prev[0].name.trim() && Number(prev[0].unitPrice) === 0) {
+        return [newItem];
+      }
+      return [...prev, newItem];
+    });
   };
 
   const handleItemChange = (id, field, value) => {
-    setItems((prev) =>
-      prev.map((it) => (it.id === id ? { ...it, [field]: value } : it))
-    );
+    setItems((prev) => prev.map((it) => (it.id === id ? { ...it, [field]: value } : it)));
   };
 
   const handleRemoveItem = (id) => {
     if (items.length <= 1) {
-      showAlert('At least one item is required on the invoice', 'warning');
+      showAlert('At least one line item is required', 'warning');
       return;
     }
     setItems((prev) => prev.filter((it) => it.id !== id));
   };
 
-  const handleSignatureUpload = (e) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (uploadEvent) => {
-        setSignatureImage(uploadEvent.target.result);
-      };
-      reader.readAsDataURL(file);
+  const readImageFile = (file, setter) => {
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      showAlert('Image must be smaller than 2MB', 'warning');
+      return;
     }
-  };
-
-  const handlePrint = () => {
-    window.print();
+    const reader = new FileReader();
+    reader.onload = (ev) => setter(ev.target.result);
+    reader.readAsDataURL(file);
   };
 
   const handleSubmit = async (e) => {
     if (e) e.preventDefault();
+    if (issuerMode === 'custom' && !customIssuer.name.trim()) {
+      showAlert('Please enter your Business / Issuer name', 'error');
+      return;
+    }
     if (!client.name.trim()) {
       showAlert('Please enter the customer / client name', 'error');
       return;
     }
     if (items.some((it) => !it.name.trim() || Number(it.unitPrice) <= 0)) {
-      showAlert('Please make sure all items have a name and price', 'error');
+      showAlert('Every line item needs a description and a unit price above 0', 'error');
       return;
     }
 
     try {
       setSubmitting(true);
+      const issuerPayload = issuerMode === 'custom'
+        ? { mode: 'custom', ...customIssuer }
+        : {
+          mode: 'rerendet',
+          name: store.name || 'Rerendet Coffee',
+          tagline: 'Great Rift Valley Highlands · Bomet, Kenya',
+          email: store.email || 'info@rerendetcoffee.com',
+          phone: store.phone || '',
+          address: store.address || 'Bomet, Kenya',
+          logo: store.logo || '/rerendet-logo.png'
+        };
+
       const payload = {
-        invoiceNumber,
+        invoiceNumber: invoiceNumber.trim(),
+        issuer: issuerPayload,
         client,
         items: items.map((it) => ({
-          name: it.name,
-          quantity: Number(it.quantity) || 1,
-          unitPrice: Number(it.unitPrice) || 0
+          name: it.name.trim(),
+          description: (it.description || '').trim(),
+          quantity: Math.max(1, Number(it.quantity) || 1),
+          unitPrice: Math.max(0, Number(it.unitPrice) || 0)
         })),
         taxRate: Number(taxRate) || 0,
         shippingCost: Number(shippingCost) || 0,
         discount: Number(discount) || 0,
+        currency,
         issueDate,
         dueDate,
         paymentTerms: 'due_on_receipt',
         paymentMethod,
-        notes,
-        paymentInstructions,
+        notes: notes.trim(),
+        paymentInstructions: paymentInstructions.trim(),
         signatureImage,
-        signatoryName
+        signatoryName: signatoryName.trim()
       };
 
       const res = await createInvoice(payload);
       if (res.data?.success) {
-        showAlert(`Invoice ${invoiceNumber} created successfully!`, 'success');
+        showAlert(`Invoice ${res.data.data.invoiceNumber} created`, 'success');
         navigate(`/admin/invoices/${res.data.data._id}`);
       }
     } catch (err) {
@@ -204,23 +250,49 @@ const CreateInvoice = () => {
     }
   };
 
+  // Resolved active issuer for live preview
+  const activeIssuer = issuerMode === 'custom'
+    ? {
+      name: customIssuer.name.trim() || 'Your Business Name',
+      address: customIssuer.address.trim() || customIssuer.tagline.trim(),
+      email: customIssuer.email.trim(),
+      phone: customIssuer.phone.trim(),
+      kraPin: customIssuer.kraPin.trim(),
+      logo: customIssuer.logo || ''
+    }
+    : {
+      name: store.name || 'Rerendet Coffee',
+      address: store.address || 'Bomet, Kenya',
+      email: store.email || 'info@rerendetcoffee.com',
+      phone: store.phone || '',
+      kraPin: '',
+      logo: store.logo || '/rerendet-logo.png'
+    };
+
+  const fmtDate = (iso) => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime())
+      ? iso
+      : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+
   return (
     <div className="create-invoice-page">
       {/* ─── TOP ACTION BAR ─── */}
-      <div className="ci-topbar">
+      <div className="ci-topbar no-print">
         <div className="ci-topbar-left">
-          <button className="ci-btn-back" onClick={() => navigate('/admin/invoices')}>
+          <button className="ci-btn-back" onClick={() => navigate('/admin/invoices')} type="button">
             <ArrowLeft size={16} />
             <span>Invoices</span>
           </button>
           <div className="ci-title-group">
-            <h2>Create Farm Invoice</h2>
-            <span className="ci-badge-draft">Live Preview</span>
+            <h2>Create Invoice</h2>
           </div>
         </div>
 
         <div className="ci-topbar-actions">
-          <button className="ci-btn-secondary" onClick={handlePrint} type="button">
+          <button className="ci-btn-secondary" onClick={() => window.print()} type="button">
             <Printer size={15} />
             <span>Print</span>
           </button>
@@ -231,37 +303,177 @@ const CreateInvoice = () => {
             type="button"
           >
             <Send size={15} />
-            <span>{submitting ? 'Creating...' : 'Save & Issue Invoice'}</span>
+            <span>{submitting ? 'Saving…' : 'Save & Issue Invoice'}</span>
           </button>
         </div>
       </div>
 
       {/* ─── SPLIT LAYOUT ─── */}
       <div className="ci-split-layout">
-        
-        {/* ─── LEFT: SIMPLIFIED FORM ─── */}
-        <div className="ci-form-pane">
-          
-          {/* 1. Recipient Information */}
+        {/* ─── LEFT: FORM ─── */}
+        <div className="ci-form-pane no-print">
+
+          {/* 1. Issuer / From */}
           <div className="ci-card">
             <div className="ci-card-header">
-              <h3>1. Who is this invoice for?</h3>
+              <h3>1. Issuing Business (From)</h3>
+              <p className="ci-card-sub">Issue as Rerendet Coffee or for any other business, venture, or personal service.</p>
             </div>
-            
+
+            <div className="ci-issuer-switch" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={issuerMode === 'rerendet'}
+                className={`ci-issuer-opt ${issuerMode === 'rerendet' ? 'active' : ''}`}
+                onClick={() => handleSwitchIssuerMode('rerendet')}
+              >
+                <Coffee size={15} />
+                <span>Rerendet Coffee</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={issuerMode === 'custom'}
+                className={`ci-issuer-opt ${issuerMode === 'custom' ? 'active' : ''}`}
+                onClick={() => handleSwitchIssuerMode('custom')}
+              >
+                <Building2 size={15} />
+                <span>Custom / Other Business</span>
+              </button>
+            </div>
+
+            {issuerMode === 'custom' && (
+              <div className="ci-grid-2" style={{ marginTop: '1rem' }}>
+                <div className="ci-field full-col">
+                  <label>Business / Sender Name *</label>
+                  <input
+                    type="text"
+                    value={customIssuer.name}
+                    onChange={(e) => setCustomIssuer({ ...customIssuer, name: e.target.value })}
+                    placeholder="e.g. Rift Valley Logistics Ltd or Your Name"
+                  />
+                </div>
+
+                <div className="ci-field">
+                  <label>Email</label>
+                  <input
+                    type="email"
+                    value={customIssuer.email}
+                    onChange={(e) => setCustomIssuer({ ...customIssuer, email: e.target.value })}
+                    placeholder="billing@company.com"
+                  />
+                </div>
+
+                <div className="ci-field">
+                  <label>Phone</label>
+                  <input
+                    type="tel"
+                    value={customIssuer.phone}
+                    onChange={(e) => setCustomIssuer({ ...customIssuer, phone: e.target.value })}
+                    placeholder="+254 7XX XXX XXX"
+                  />
+                </div>
+
+                <div className="ci-field">
+                  <label>Address / Location</label>
+                  <input
+                    type="text"
+                    value={customIssuer.address}
+                    onChange={(e) => setCustomIssuer({ ...customIssuer, address: e.target.value })}
+                    placeholder="e.g. Westlands, Nairobi"
+                  />
+                </div>
+
+                <div className="ci-field">
+                  <label>KRA PIN / Tax ID (optional)</label>
+                  <input
+                    type="text"
+                    value={customIssuer.kraPin}
+                    onChange={(e) => setCustomIssuer({ ...customIssuer, kraPin: e.target.value.toUpperCase() })}
+                    placeholder="e.g. P051234567Z"
+                  />
+                </div>
+
+                <div className="ci-field full-col">
+                  <label>Business Logo (optional)</label>
+                  <div className="ci-sig-file-row">
+                    <input
+                      type="file"
+                      ref={logoInputRef}
+                      accept="image/*"
+                      onChange={(e) => readImageFile(e.target.files?.[0], (url) => setCustomIssuer((prev) => ({ ...prev, logo: url })))}
+                      style={{ display: 'none' }}
+                    />
+                    <button
+                      type="button"
+                      className="ci-btn-upload-sig"
+                      onClick={() => logoInputRef.current?.click()}
+                    >
+                      <Upload size={13} />
+                      <span>{customIssuer.logo ? 'Change Logo' : 'Upload Logo'}</span>
+                    </button>
+                    {customIssuer.logo && (
+                      <button
+                        type="button"
+                        className="ci-btn-remove-sig"
+                        onClick={() => setCustomIssuer((prev) => ({ ...prev, logo: '' }))}
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 2. Invoice Details & Recipient */}
+          <div className="ci-card">
+            <div className="ci-card-header">
+              <h3>2. Invoice & Client Details</h3>
+            </div>
+
             <div className="ci-grid-2">
+              <div className="ci-field">
+                <label>Invoice Number</label>
+                <input
+                  type="text"
+                  value={invoiceNumber}
+                  onChange={(e) => setInvoiceNumber(e.target.value)}
+                />
+              </div>
+
+              <div className="ci-field">
+                <label>Currency</label>
+                <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+                  {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+
+              <div className="ci-field">
+                <label>Issue Date</label>
+                <input type="date" value={issueDate} onChange={(e) => setIssueDate(e.target.value)} />
+              </div>
+
+              <div className="ci-field">
+                <label>Due Date</label>
+                <input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+              </div>
+
               <div className="ci-field full-col">
-                <label>Customer / Client Name *</label>
+                <label>Client / Customer Name *</label>
                 <input
                   type="text"
                   value={client.name}
                   onChange={(e) => setClient({ ...client, name: e.target.value })}
-                  placeholder="e.g. John Koech / Serena Hotel Cafe"
+                  placeholder="e.g. John Koech / Acme Corp"
                   required
                 />
               </div>
 
               <div className="ci-field">
-                <label>Phone / M-Pesa Number</label>
+                <label>Phone</label>
                 <input
                   type="tel"
                   value={client.phone}
@@ -271,17 +483,16 @@ const CreateInvoice = () => {
               </div>
 
               <div className="ci-field">
-                <label>Email Address</label>
+                <label>Email</label>
                 <input
                   type="email"
                   value={client.email}
                   onChange={(e) => setClient({ ...client, email: e.target.value })}
-                  placeholder="e.g. client@gmail.com"
+                  placeholder="client@example.com"
                 />
               </div>
             </div>
 
-            {/* Optional Collapsible for KRA / Company Tax Info */}
             <div className="ci-accordion-toggle">
               <button
                 type="button"
@@ -289,87 +500,94 @@ const CreateInvoice = () => {
                 onClick={() => setShowExtraClientDetails(!showExtraClientDetails)}
               >
                 {showExtraClientDetails ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                <span>{showExtraClientDetails ? 'Hide' : '+ Add'} Company, KRA PIN or Delivery Address</span>
+                <span>{showExtraClientDetails ? 'Hide' : '+ Add'} Company, KRA PIN or Address</span>
               </button>
             </div>
 
             {showExtraClientDetails && (
               <div className="ci-grid-2 ci-extra-fields">
                 <div className="ci-field">
-                  <label>Company / Business Name</label>
+                  <label>Company / Organization</label>
                   <input
                     type="text"
                     value={client.company}
                     onChange={(e) => setClient({ ...client, company: e.target.value })}
-                    placeholder="e.g. Nairobi Specialty Roasters Ltd"
+                    placeholder="Company Ltd"
                   />
                 </div>
-
                 <div className="ci-field">
-                  <label>KRA PIN (Tax Assessment)</label>
+                  <label>Client KRA PIN / Tax ID</label>
                   <input
                     type="text"
                     value={client.kraPin}
                     onChange={(e) => setClient({ ...client, kraPin: e.target.value.toUpperCase() })}
-                    placeholder="e.g. P051234567Z"
+                    placeholder="P051234567Z"
                   />
                 </div>
-
-                <div className="ci-field full-col">
-                  <label>Physical Address / Location</label>
+                <div className="ci-field">
+                  <label>Street / Address</label>
                   <input
                     type="text"
                     value={client.address}
                     onChange={(e) => setClient({ ...client, address: e.target.value })}
-                    placeholder="e.g. Corner House, 4th Floor, Nairobi"
+                    placeholder="Building, Street"
+                  />
+                </div>
+                <div className="ci-field">
+                  <label>City & Country</label>
+                  <input
+                    type="text"
+                    value={client.city}
+                    onChange={(e) => setClient({ ...client, city: e.target.value })}
+                    placeholder="Nairobi"
                   />
                 </div>
               </div>
             )}
           </div>
 
-          {/* 2. Farm Items & Products */}
+          {/* 3. Line Items */}
           <div className="ci-card">
             <div className="ci-card-header-between">
               <div>
-                <h3>2. Items & Farm Products</h3>
-                <p className="ci-card-sub">Add coffee, avocados, honey, seedlings, or custom farm goods.</p>
+                <h3>3. Line Items</h3>
+                <p className="ci-card-sub">
+                  {issuerMode === 'rerendet'
+                    ? 'Add coffee, farm produce, or custom line items.'
+                    : 'Add services, products, hours, or deliverables.'}
+                </p>
               </div>
-              <button
-                type="button"
-                className="ci-btn-add-item"
-                onClick={() => handleAddItem()}
-              >
+              <button type="button" className="ci-btn-add-item" onClick={() => handleAddItem()}>
                 <Plus size={14} />
                 <span>Add Item</span>
               </button>
             </div>
 
-            {/* Farm Presets */}
-            <div className="ci-presets-bar">
-              <span className="ci-pb-label">Quick Add:</span>
-              <div className="ci-pb-chips">
-                {FARM_PRODUCT_PRESETS.map((preset, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    className="ci-chip"
-                    onClick={() => handleAddItem(preset)}
-                  >
-                    + {preset.name.split(' (')[0]}
-                  </button>
-                ))}
+            {issuerMode === 'rerendet' && (
+              <div className="ci-presets-bar">
+                <span className="ci-pb-label">Quick Add:</span>
+                <div className="ci-pb-chips">
+                  {RERENDET_PRESETS.map((preset, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      className="ci-chip"
+                      onClick={() => handleAddItem(preset)}
+                    >
+                      + {preset.name.split(' (')[0]}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
-            {/* Items Table */}
             <div className="ci-items-table">
               <div className="ci-it-head">
-                <span className="ci-col-desc">Item Description</span>
+                <span className="ci-col-desc">Description</span>
                 <span className="ci-col-qty">Qty</span>
-                <span className="ci-col-price">Price (KES)</span>
+                <span className="ci-col-price">Price ({currency})</span>
                 <span className="ci-col-total">Total</span>
-                <span className="ci-col-del"></span>
+                <span className="ci-col-del" />
               </div>
 
               {items.map((it) => (
@@ -380,8 +598,15 @@ const CreateInvoice = () => {
                       className="ci-input-title"
                       value={it.name}
                       onChange={(e) => handleItemChange(it.id, 'name', e.target.value)}
-                      placeholder="e.g. 50kg Green Coffee or 2 Crated Avocados"
+                      placeholder={issuerMode === 'rerendet' ? 'e.g. AA Medium Roast 500g' : 'e.g. Web Design / Consulting / Freight'}
                       required
+                    />
+                    <input
+                      type="text"
+                      className="ci-input-sub"
+                      value={it.description || ''}
+                      onChange={(e) => handleItemChange(it.id, 'description', e.target.value)}
+                      placeholder="Optional note or specification"
                     />
                   </div>
 
@@ -391,7 +616,6 @@ const CreateInvoice = () => {
                       min="1"
                       value={it.quantity ?? ''}
                       onFocus={(e) => e.target.select()}
-                      placeholder="1"
                       onChange={(e) => handleItemChange(it.id, 'quantity', e.target.value)}
                     />
                   </div>
@@ -402,13 +626,13 @@ const CreateInvoice = () => {
                       min="0"
                       value={it.unitPrice ?? ''}
                       onFocus={(e) => e.target.select()}
-                      placeholder="0.00"
+                      placeholder="0"
                       onChange={(e) => handleItemChange(it.id, 'unitPrice', e.target.value)}
                     />
                   </div>
 
                   <div className="ci-it-total-col">
-                    KES {((Number(it.quantity) || 0) * (Number(it.unitPrice) || 0)).toLocaleString()}
+                    {currency} {((Number(it.quantity) || 0) * (Number(it.unitPrice) || 0)).toLocaleString()}
                   </div>
 
                   <div className="ci-it-del-col">
@@ -426,55 +650,55 @@ const CreateInvoice = () => {
             </div>
           </div>
 
-          {/* 3. Payment & Totals */}
+          {/* 4. Totals, Payment & Notes */}
           <div className="ci-card">
             <div className="ci-card-header">
-              <h3>3. Payment & Final Adjustments</h3>
+              <h3>4. Totals, Payment & Notes</h3>
             </div>
 
             <div className="ci-grid-2">
               <div className="ci-field">
-                <label>Due Date</label>
-                <input
-                  type="date"
-                  value={dueDate}
-                  onChange={(e) => setDueDate(e.target.value)}
-                />
-              </div>
-
-              <div className="ci-field">
-                <label>Payment Method</label>
-                <select
-                  value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value)}
-                >
-                  <option value="MPESA">M-Pesa Till / Paybill</option>
-                  <option value="BANK_TRANSFER">Bank Transfer (Equity Bank)</option>
-                  <option value="CASH">Farm Gate Cash Settlement</option>
-                  <option value="STRIPE">Card / Online</option>
-                </select>
-              </div>
-
-              <div className="ci-field">
-                <label>Delivery / Transport (KES)</label>
+                <label>Delivery / Shipping ({currency})</label>
                 <input
                   type="number"
                   min="0"
                   value={shippingCost === 0 ? '' : (shippingCost ?? '')}
-                  onChange={(e) => setShippingCost(e.target.value === '' ? '' : Number(e.target.value))}
+                  onChange={(e) => setShippingCost(e.target.value === '' ? 0 : Number(e.target.value))}
                   onFocus={(e) => e.target.select()}
                   placeholder="0"
                 />
               </div>
 
               <div className="ci-field">
-                <label>Tax / VAT</label>
-                <select
-                  value={taxRate}
-                  onChange={(e) => setTaxRate(Number(e.target.value))}
-                >
-                  <option value={0}>0% (Zero-Rated / Agricultural Produce)</option>
-                  <option value={16}>16% Standard VAT</option>
+                <label>Discount ({currency})</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={discount === 0 ? '' : (discount ?? '')}
+                  onChange={(e) => setDiscount(e.target.value === '' ? 0 : Number(e.target.value))}
+                  onFocus={(e) => e.target.select()}
+                  placeholder="0"
+                />
+              </div>
+
+              <div className="ci-field">
+                <label>Tax / VAT (%)</label>
+                <select value={taxRate} onChange={(e) => setTaxRate(Number(e.target.value))}>
+                  <option value={0}>0% (No VAT / Zero-Rated)</option>
+                  <option value={16}>16% VAT</option>
+                  <option value={8}>8% Tax</option>
+                  <option value={5}>5% Tax</option>
+                </select>
+              </div>
+
+              <div className="ci-field">
+                <label>Payment Method</label>
+                <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
+                  <option value="MPESA">M-Pesa / Paybill</option>
+                  <option value="BANK_TRANSFER">Bank Transfer</option>
+                  <option value="CASH">Cash</option>
+                  <option value="STRIPE">Card / Online</option>
+                  <option value="OTHER">Other</option>
                 </select>
               </div>
 
@@ -484,39 +708,41 @@ const CreateInvoice = () => {
                   type="text"
                   value={paymentInstructions}
                   onChange={(e) => setPaymentInstructions(e.target.value)}
+                  placeholder="e.g. M-Pesa Paybill 516600, Acc 934558 or Bank Account details"
+                />
+              </div>
+
+              <div className="ci-field full-col">
+                <label>Notes / Terms (optional)</label>
+                <textarea
+                  rows={2}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Any payment terms, project reference, or thank-you note"
                 />
               </div>
             </div>
           </div>
 
-          {/* 4. Official Signature & Stamp (Auto-fetched from Settings) */}
+          {/* 5. Signature (Optional) */}
           <div className="ci-card">
             <div className="ci-card-header-between">
               <div>
-                <h3>4. Official Signature & Stamp</h3>
-                <p className="ci-card-sub">
-                  {signatureImage ? 'Signature fetched from Settings' : 'No default signature set in Settings.'}
-                </p>
+                <h3>5. Authorized Signature (Optional)</h3>
+                <p className="ci-card-sub">Include a signature image and signatory name on the document.</p>
               </div>
-              <button
-                type="button"
-                className="ci-btn-text"
-                onClick={() => navigate('/admin/settings')}
-              >
-                Manage in Settings
-              </button>
             </div>
 
             <div className="ci-signature-box">
               <div className="ci-sig-preview-card">
                 {signatureImage ? (
                   <div className="ci-sig-img-wrap">
-                    <img src={signatureImage} alt="Farm Authorized Signature" />
+                    <img src={signatureImage} alt="Authorized Signature" />
                   </div>
                 ) : (
                   <div className="ci-sig-placeholder">
-                    <FileCheck size={28} />
-                    <span>No signature picture found</span>
+                    <FileCheck size={24} />
+                    <span>No signature</span>
                   </div>
                 )}
               </div>
@@ -528,33 +754,28 @@ const CreateInvoice = () => {
                     type="text"
                     value={signatoryName}
                     onChange={(e) => setSignatoryName(e.target.value)}
-                    placeholder="e.g. Authorized Farm Manager"
+                    placeholder="e.g. Seth Korir, Director"
                   />
                 </div>
 
                 <div className="ci-sig-file-row">
                   <input
                     type="file"
-                    ref={fileInputRef}
+                    ref={sigInputRef}
                     accept="image/*"
-                    onChange={handleSignatureUpload}
+                    onChange={(e) => readImageFile(e.target.files?.[0], setSignatureImage)}
                     style={{ display: 'none' }}
                   />
                   <button
                     type="button"
                     className="ci-btn-upload-sig"
-                    onClick={() => fileInputRef.current?.click()}
+                    onClick={() => sigInputRef.current?.click()}
                   >
                     <Upload size={13} />
-                    <span>{signatureImage ? 'Change Signature Pic' : 'Upload Signature Pic'}</span>
+                    <span>{signatureImage ? 'Change Signature' : 'Upload Signature'}</span>
                   </button>
-
                   {signatureImage && (
-                    <button
-                      type="button"
-                      className="ci-btn-remove-sig"
-                      onClick={() => setSignatureImage('')}
-                    >
+                    <button type="button" className="ci-btn-remove-sig" onClick={() => setSignatureImage('')}>
                       Clear
                     </button>
                   )}
@@ -562,226 +783,163 @@ const CreateInvoice = () => {
               </div>
             </div>
           </div>
-
         </div>
 
-        {/* ─── RIGHT: LIVE LUXURY EDITORIAL INVOICE PREVIEW ─── */}
+        {/* ─── RIGHT: EXACT WYSIWYG INVOICE PREVIEW ─── */}
         <div className="ci-preview-pane">
           <div className="ci-preview-sticky">
-            <div className="ci-preview-head-banner">
-              <div className="ci-ph-title">
-                <Sparkles size={14} className="ci-sparkle" />
-                <span>Live Liceria Editorial Preview</span>
-              </div>
-              <span className="ci-ph-pill">Instant Sync</span>
-            </div>
-
-            {/* PRINTABLE LUXURY COFFEEHOUSE & FARM INVOICE (Matching Email & Storefront Receipts) */}
-            <div className="or-sheet" id="admin-create-preview-sheet" ref={invoicePrintRef} style={{ maxWidth: '100%' }}>
-              {/* Subtle curved background lines */}
-              <svg className="or-sheet-curves" viewBox="0 0 600 800" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path
-                  d="M0 80C140 180 280 40 420 160"
-                  stroke="#D4AF37"
-                  strokeWidth="1"
-                  strokeDasharray="4 6"
-                  opacity="0.4"
-                />
-                <path
-                  d="M120 0C220 120 360 90 480 220"
-                  stroke="#171311"
-                  strokeWidth="0.8"
-                  opacity="0.25"
-                />
-                <circle cx="430" cy="50" r="140" stroke="#E2DDD5" strokeWidth="1" />
-              </svg>
-
-              {/* Top Centered Brand Logo & Title */}
-              <div className="or-center-logo-header">
-                <img
-                  src={publicSettings?.store?.logo || '/rerendet-logo.png'}
-                  alt={publicSettings?.store?.name || 'Rerendet Coffee'}
-                  className="or-center-brand-logo"
-                  onError={(e) => { e.target.src = '/rerendet-logo.png'; }}
-                />
-                <h2 className="or-center-brand-name">{publicSettings?.store?.name || 'RERENDET COFFEE ROASTERS'}</h2>
-                <p className="or-center-brand-sub">Great Rift Valley Highlands · Bomet, Kenya</p>
-              </div>
-
-              {/* ══ Upper Body Grid ══ */}
-              <div className="or-body-grid">
-                {/* ── Left Column: Giant Vertical Title + Client Info ── */}
-                <div className="or-left-col">
-                  <div className="or-title-wrapper">
-                    <h1 className="or-vertical-title">Invoice.</h1>
-                    <div className="or-vertical-accent-line">
-                      <div className="or-accent-dot" />
+            <div className="or-page" style={{ minHeight: 'auto', padding: 0, background: 'transparent' }}>
+              <main className="or-sheet" id="admin-create-preview-sheet" ref={invoicePrintRef}>
+                <header className="or-band">
+                  <div className="or-brand-wrap">
+                    {activeIssuer.logo && (
+                      <img
+                        src={activeIssuer.logo}
+                        alt={activeIssuer.name}
+                        className="or-logo"
+                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                      />
+                    )}
+                    <div className="or-brand">
+                      <h1>{activeIssuer.name}</h1>
+                      <p>
+                        {activeIssuer.address || ''}
+                        {activeIssuer.address && (activeIssuer.email || activeIssuer.phone) ? <br /> : null}
+                        {[activeIssuer.email, activeIssuer.phone].filter(Boolean).join(' · ')}
+                        {activeIssuer.kraPin ? (<><br />PIN: {activeIssuer.kraPin}</>) : null}
+                      </p>
                     </div>
                   </div>
+                  <span className="or-paid is-pending">
+                    <i aria-hidden="true" />
+                    Due
+                  </span>
+                </header>
 
-                  <div className="or-client-box">
-                    <span className="or-label-sm">Invoice To :</span>
-                    <h2 className="or-client-name">{client.name || 'Valued Client'}</h2>
-                    {client.company && (
-                      <p className="or-client-text" style={{ fontWeight: 700, color: '#1E150F' }}>
-                        {client.company}
-                      </p>
-                    )}
-                    {client.phone && <p className="or-client-text">{client.phone}</p>}
-                    {client.email && <p className="or-client-text">{client.email}</p>}
-                    <p className="or-client-text">
-                      {client.address ? `${client.address}, ` : ''}
-                      {client.city ? `${client.city}, ` : ''}
+                <section className="or-amount">
+                  <small>Amount due</small>
+                  <strong>{currency} {fmt(grandTotal)}</strong>
+                  <span>Invoice issued {fmtDate(issueDate)}</span>
+                </section>
+
+                <dl className="or-meta">
+                  <div>
+                    <dt>Invoice no.</dt>
+                    <dd>{invoiceNumber || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt>Issue date</dt>
+                    <dd>{fmtDate(issueDate)}</dd>
+                  </div>
+                  <div>
+                    <dt>Due date</dt>
+                    <dd>{fmtDate(dueDate)}</dd>
+                  </div>
+                </dl>
+
+                <section className="or-parties">
+                  <div>
+                    <h2>Billed to</h2>
+                    <p>
+                      <b>{client.name || 'Client Name'}</b>
+                      {client.company && (<><br />{client.company}</>)}
+                      {client.email && (<><br />{client.email}</>)}
+                      {client.phone && (<><br />{client.phone}</>)}
+                      {client.kraPin && (<><br />KRA PIN: {client.kraPin}</>)}
+                    </p>
+                  </div>
+                  <div>
+                    <h2>Address</h2>
+                    <p>
+                      {[client.address, client.city].filter(Boolean).join(', ') || '—'}
+                      <br />
                       {client.country || 'Kenya'}
                     </p>
-                    {client.kraPin && (
-                      <p className="or-client-text" style={{ fontSize: '11px', color: '#8A7C70' }}>
-                        KRA PIN: {client.kraPin}
-                      </p>
-                    )}
-
-                    <div className="or-three-dots">
-                      <span />
-                      <span />
-                      <span />
-                    </div>
                   </div>
-                </div>
+                </section>
 
-                {/* ── Right Column: Brand Capsule & Items Table ── */}
-                <div className="or-right-col">
-                  {/* Header Meta */}
-                  <div className="or-header-meta">
-                    <div className="or-meta-item">
-                      <span className="or-meta-title">Invoice No :</span>
-                      <span className="or-meta-val" style={{ fontWeight: 800 }}>{invoiceNumber}</span>
-                    </div>
+                <section className="or-items" aria-label="Items">
+                  {items.map((item, idx) => {
+                    const qty = Number(item.quantity) || 1;
+                    const unit = Number(item.unitPrice) || 0;
+                    const line = qty * unit;
+                    return (
+                      <div key={item.id || idx} className="or-row">
+                        <div>
+                          <b>{item.name || 'Line item'}</b>
+                          {item.description && <div className="or-sub">{item.description}</div>}
+                        </div>
+                        <div className="or-price">{currency} {fmt(line)}</div>
+                        <div className="or-sub">{currency} {fmt(unit)} each</div>
+                        <div className="or-qty">Qty {qty}</div>
+                      </div>
+                    );
+                  })}
+                </section>
 
-                    <div className="or-meta-item">
-                      <span className="or-meta-title">Issue Date:</span>
-                      <span className="or-meta-val">{issueDate}</span>
-                    </div>
-
-                    <div className="or-meta-item">
-                      <span className="or-meta-title">Due Date:</span>
-                      <span className="or-meta-val">{dueDate}</span>
-                    </div>
-
-                    <div className="or-meta-item">
-                      <span className="or-meta-title">Status:</span>
-                      <span className="or-meta-val" style={{ color: '#D97706', fontWeight: 700 }}>
-                        PAYMENT PENDING
-                      </span>
-                    </div>
-
-                    <div className="or-three-dots" style={{ justifyContent: 'flex-end', marginTop: '4px' }}>
-                      <span />
-                      <span />
-                      <span />
-                    </div>
+                <section className="or-totals">
+                  <div>
+                    <span className="or-k">Subtotal</span>
+                    <span>{currency} {fmt(subtotal)}</span>
                   </div>
-
-                  {/* Editorial Table */}
-                  <div className="or-table-container">
-                    <table className="or-table">
-                      <thead>
-                        <tr>
-                          <th className="col-no">No</th>
-                          <th className="col-desc">Description</th>
-                          <th className="col-amt">Amount</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {items.map((it, idx) => (
-                          <tr key={it.id || idx}>
-                            <td className="col-no">{idx + 1}.</td>
-                            <td className="col-desc">
-                              <div className="or-desc-name">{it.name || 'Produce Item'}</div>
-                              {it.description && (
-                                <div className="or-desc-meta">{it.description}</div>
-                              )}
-                              <div className="or-desc-meta">
-                                Qty: {it.quantity || 1} {it.unitPrice ? `@ KES ${(Number(it.unitPrice) || 0).toLocaleString()}` : ''}
-                              </div>
-                            </td>
-                            <td className="col-amt">
-                              KES {((Number(it.quantity) || 0) * (Number(it.unitPrice) || 0)).toLocaleString()}
-                            </td>
-                          </tr>
-                        ))}
-
-                        {/* Shipping Cost if entered */}
-                        {shippingCost > 0 && (
-                          <tr>
-                            <td className="col-no">{items.length + 1}.</td>
-                            <td className="col-desc">
-                              <div className="or-desc-name">Delivery / Logistics Handling</div>
-                              <div className="or-desc-meta">Freight Dispatch to {client.city || 'Client Destination'}</div>
-                            </td>
-                            <td className="col-amt">
-                              KES {Number(shippingCost).toLocaleString()}
-                            </td>
-                          </tr>
-                        )}
-
-                        {/* Tax Row if calculated */}
-                        {taxAmount > 0 && (
-                          <tr>
-                            <td className="col-no">{items.length + (shippingCost > 0 ? 2 : 1)}.</td>
-                            <td className="col-desc">
-                              <div className="or-desc-name">Value Added Tax (VAT {taxRate}%)</div>
-                              <div className="or-desc-meta">Registered Statutory Tax</div>
-                            </td>
-                            <td className="col-amt">
-                              KES {Number(taxAmount).toLocaleString()}
-                            </td>
-                          </tr>
-                        )}
-
-                        {/* Discount row if entered */}
-                        {discount > 0 && (
-                          <tr>
-                            <td className="col-no">—</td>
-                            <td className="col-desc">
-                              <div className="or-desc-name" style={{ color: '#10B981' }}>Special Commercial Concession</div>
-                              <div className="or-desc-meta">Entity Partnership Discount</div>
-                            </td>
-                            <td className="col-amt" style={{ color: '#10B981' }}>
-                              − KES {Number(discount).toLocaleString()}
-                            </td>
-                          </tr>
-                        )}
-
-                        {/* Total Row */}
-                        <tr className="or-table-total-row">
-                          <td colSpan="2" style={{ fontWeight: 800 }}>Total Due</td>
-                          <td className="col-amt">
-                            KES {grandTotal.toLocaleString()}
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
+                  {discount > 0 && (
+                    <div>
+                      <span className="or-k">Discount</span>
+                      <span>− {currency} {fmt(discount)}</span>
+                    </div>
+                  )}
+                  {taxAmount > 0 && (
+                    <div>
+                      <span className="or-k">VAT ({taxRate}%)</span>
+                      <span>{currency} {fmt(taxAmount)}</span>
+                    </div>
+                  )}
+                  {shippingCost > 0 && (
+                    <div>
+                      <span className="or-k">Delivery</span>
+                      <span>{currency} {fmt(shippingCost)}</span>
+                    </div>
+                  )}
+                  <div className="or-grand">
+                    <span>Total due</span>
+                    <span>{currency} {fmt(grandTotal)}</span>
                   </div>
-                </div>
-              </div>
+                </section>
 
-              {/* Clean Minimalist Single-Page Roastery Footer */}
-              <div className="or-minimal-footer">
-                <div className="or-footer-divider" />
-                <div className="or-footer-row">
-                  <span>🌱 100% Shade-Grown Arabica</span>
-                  <span className="or-footer-dot">•</span>
-                  <span>Single-Origin Highland Harvest</span>
-                  <span className="or-footer-dot">•</span>
-                  <span>Official Commercial Document</span>
-                </div>
-              </div>
+                {(signatureImage || (signatoryName && !/^authorized (farm )?signatory$/i.test(signatoryName.trim()))) && (
+                  <div className="ci-preview-sig">
+                    {signatureImage && <img src={signatureImage} alt="Signature" />}
+                    {signatoryName && <span>{signatoryName}</span>}
+                  </div>
+                )}
 
+                <footer className="or-foot">
+                  Goods once sold cannot be returned unless damaged in transit or incorrect upon delivery.
+                  <br />
+                  <br />
+                  {notes && !/^thank you for choosing rerendet/i.test(notes.trim()) && (
+                    <>
+                      {notes}
+                      <br />
+                      <br />
+                    </>
+                  )}
+                  {(activeIssuer.email || activeIssuer.phone) && (
+                    <>
+                      <b>Questions about Your Order</b>
+                      {[activeIssuer.email, activeIssuer.phone].filter(Boolean).join(' · ')}
+                      <br />
+                      <br />
+                    </>
+                  )}
+                  {issuerMode === 'rerendet'
+                    ? `Thank you for choosing ${activeIssuer.name}.`
+                    : 'Thank you for your business.'}
+                </footer>
+              </main>
             </div>
-
           </div>
         </div>
-
       </div>
     </div>
   );

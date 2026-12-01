@@ -19,7 +19,7 @@
 }
 
 [data-theme='dark'] .about-scand-section {
-  background-color: var(--bg-home, #201104);
+  background-color: var(--bg-home, #15161D);
 }
 
 .about-scand-container {
@@ -163,9 +163,9 @@
 }
 
 [data-theme='dark'] .about-cta-btn {
-  background: linear-gradient(135deg, #d8964e 0%, #b87834 100%);
-  color: #120b02;
-  border-color: #d8964e;
+  background: #D4A359;
+  color: #15161D;
+  border-color: #D4A359;
   font-weight: 700;
 }
 
@@ -178,9 +178,9 @@
 }
 
 [data-theme='dark'] .about-cta-btn:hover {
-  background: linear-gradient(135deg, #e5a85b 0%, #c78640 100%);
-  border-color: #e5a85b;
-  box-shadow: 0 10px 24px -6px rgba(216, 150, 78, 0.45);
+  background: #E5B869;
+  border-color: #E5B869;
+  box-shadow: 0 10px 24px -6px rgba(0, 0, 0, 0.6);
 }
 
 .about-btn-icon-leading {
@@ -190,7 +190,7 @@
 }
 
 [data-theme='dark'] .about-btn-icon-leading {
-  color: #120b02;
+  color: #15161D;
 }
 
 .about-cta-btn:hover .about-btn-icon-leading {
@@ -204,6 +204,34 @@
 
 .about-cta-btn:hover .about-btn-arrow {
   transform: translateX(3px);
+}
+
+/* Coming Soon Badge & State */
+.about-badge-coming-soon {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 0.22rem 0.6rem;
+  border-radius: 99px;
+  background: rgba(212, 175, 55, 0.22);
+  color: #F0CA85;
+  border: 1px solid rgba(212, 175, 55, 0.45);
+  line-height: 1;
+  margin-left: 0.25rem;
+}
+
+[data-theme='dark'] .about-badge-coming-soon {
+  background: #15161D;
+  color: #E5B869;
+  border-color: rgba(21, 22, 29, 0.35);
+}
+
+.about-cta-btn--coming-soon {
+  cursor: pointer;
+  position: relative;
 }
 
 /* ═══════════════════════════════════════════════════════════════════

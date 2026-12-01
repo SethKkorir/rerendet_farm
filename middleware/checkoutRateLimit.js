@@ -2,6 +2,7 @@
 import rateLimit from 'express-rate-limit';
 import { RedisStore } from 'rate-limit-redis';
 import { redisClient, isRedisConnected } from '../config/redis.js';
+import { getMpesaConfiguration } from '../services/mpesaService.js';
 
 const isProd = process.env.NODE_ENV === 'production';
 const useRedis = redisClient && (isRedisConnected || isProd);
@@ -23,13 +24,38 @@ if (useRedis) {
   console.warn('⚠️  Rate limiter: Falling back to MemoryStore (Allowed in development only)');
 }
 
-// Rate limiter for public order tracking to prevent enumeration
+// Rate limiter for public order tracking to prevent enumeration while allowing real-time tracking
 export const trackingLimiter = rateLimit({
     windowMs: 10 * 60 * 1000, // 10 minutes
-    max: 40, // 40 queries per 10 minutes per IP
+    max: 600, // 600 queries per 10 minutes (supports active real-time polling)
+    skip: (req) => Boolean(req.query?.token || req.headers?.['x-order-access-token']),
     message: {
         success: false,
         message: 'Too many tracking requests. Please try again in a few minutes.'
+    },
+    standardHeaders: true,
+    legacyHeaders: false
+});
+
+// Rate limiter for funnel events endpoint
+export const eventLimiter = rateLimit({
+    windowMs: 5 * 60 * 1000, // 5 minutes
+    max: 120, // 120 events per 5 minutes per IP
+    message: {
+        success: false,
+        message: 'Too many event tracking requests.'
+    },
+    standardHeaders: true,
+    legacyHeaders: false
+});
+
+// Rate limiter for checkout draft & details endpoints
+export const draftLimiter = rateLimit({
+    windowMs: 10 * 60 * 1000, // 10 minutes
+    max: 60, // 60 updates per 10 minutes per IP
+    message: {
+        success: false,
+        message: 'Too many checkout updates. Please wait a moment.'
     },
     standardHeaders: true,
     legacyHeaders: false
@@ -81,7 +107,30 @@ export const paymentLimiter = rateLimit({
     },
     keyGenerator: (req) => {
         return req.user?._id?.toString() || req.ip;
-    }
+    },
+    skip: () => (
+        (process.env.NODE_ENV === 'development' && !useRedis) ||
+        !getMpesaConfiguration().configured
+    )
 });
 
-export default { checkoutLimiter, paymentLimiter };
+// Strict rate limiter for payment reports (IP, Order, and Phone keys)
+export const paymentReportLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 10,
+    store: paymentStore,
+    message: {
+        success: false,
+        message: 'Too many payment report attempts. Please wait a few minutes before trying again.'
+    },
+    keyGenerator: (req) => {
+        const orderId = req.params?.id || req.body?.orderId || req.body?.orderNumber || '';
+        const phone = req.body?.customerPhone || req.body?.phone || '';
+        const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+        return `report:${ip}:${orderId}:${phone}`;
+    },
+    standardHeaders: true,
+    legacyHeaders: false
+});
+
+export default { checkoutLimiter, paymentLimiter, paymentReportLimiter };

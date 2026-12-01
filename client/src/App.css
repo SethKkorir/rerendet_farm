@@ -48,10 +48,12 @@
 }
 
 html {
+  position: relative;
   scroll-behavior: smooth;
 }
 
 body {
+  position: relative;
   font-family: var(--font-primary);
   line-height: 1.6;
   color: var(--text-color);

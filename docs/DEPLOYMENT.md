@@ -134,7 +134,17 @@ Create a `.env` file in the root directory. The application relies on the follow
 ### Redis
 1. Provision a Redis instance (e.g., via Railway Redis, Upstash, or Redis Labs).
 2. Ensure the eviction policy is set to `noeviction` or `volatile-lru` to prevent session loss.
-3. Configure `REDIS_URL` using the standard format: `redis://:<password>@<host>:<port>`.
+3. Configure `REDIS_URL` in the backend service environment using the standard format: `redis://:<password>@<host>:<port>`. Do not expose it as a frontend (`VITE_`) variable.
+4. Confirm the backend logs `[Redis] Connected successfully` after startup. Production does not fall back to localhost; a missing `REDIS_URL` leaves Redis-backed features unavailable and is logged explicitly.
+
+#### Local development
+Start a local Redis server bound to loopback, for example:
+
+```bash
+redis-server --bind 127.0.0.1 --port 6379
+```
+
+Set `REDIS_URL=redis://127.0.0.1:6379` in the root `.env` (or use another reachable Redis URL). The backend does not start Redis automatically and disables Redis-backed features when this variable is missing. Restart the backend after starting/configuring Redis, then verify the connection log before testing carts.
 
 ---
 

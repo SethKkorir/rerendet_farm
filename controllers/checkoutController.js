@@ -4,8 +4,216 @@ import Order from '../models/Order.js';
 import Product from '../models/Product.js';
 import Settings from '../models/Settings.js';
 import User from '../models/User.js';
+import CheckoutDraft from '../models/CheckoutDraft.js';
 import crypto from 'crypto';
 import { mutateStoreCredit, mutateLoyaltyPoints } from './authController.js';
+import { computeTotals, PricingError } from '../services/pricingService.js';
+import { ensureGuestCartToken, getCart as getRedisCart, hashToken } from '../services/cartService.js';
+import { formatMpesaPhoneNumber } from '../utils/mpesaUtils.js';
+import { sanitizeObject, sanitizeEmail } from '../utils/inputSanitizer.js';
+import { recordFunnelEvent } from './funnelController.js';
+
+const getIdentityFromReq = (req, res) => {
+  const userId = req.user?._id;
+  const guestToken = req.guest?.token || req.cookies?.guest_token || ensureGuestCartToken(req, res);
+  return {
+    userId,
+    guestToken,
+    guestTokenHash: hashToken(guestToken)
+  };
+};
+
+// @desc    Validate checkout details & compute server-authoritative totals
+// @route   PUT /api/checkout/details
+// @access  Public (optionalAuth)
+export const validateCheckoutDetails = asyncHandler(async (req, res) => {
+  const identity = getIdentityFromReq(req, res);
+  const body = sanitizeObject(req.body || {});
+  const {
+    phone = '',
+    name = '',
+    county = '',
+    town = '',
+    address = '',
+    email = '',
+    promoCode = '',
+    clientDisplayedTotal = null,
+    sessionId = null
+  } = body;
+
+  const fieldErrors = {};
+  let normalizedPhone = null;
+  if (phone && String(phone).trim() !== '' && String(phone).trim() !== '+254') {
+    try {
+      normalizedPhone = formatMpesaPhoneNumber(String(phone));
+    } catch (err) {
+      fieldErrors.phone = err.message;
+    }
+  } else if (body.validateAll) {
+    fieldErrors.phone = 'Enter a valid Kenyan M-Pesa phone number.';
+  }
+
+  if (body.validateAll) {
+    if (!String(name || '').trim() || String(name).trim().length < 2) {
+      fieldErrors.name = 'Enter your full name.';
+    }
+    if (!String(county || '').trim()) {
+      fieldErrors.county = 'Choose a delivery county.';
+    }
+    if (!String(town || '').trim()) {
+      fieldErrors.town = 'Choose an area or town.';
+    }
+    if (!String(address || '').trim() || String(address).trim().length < 3) {
+      fieldErrors.address = 'Enter your delivery address or landmark.';
+    }
+    if (email && String(email).trim() && !sanitizeEmail(email)) {
+      fieldErrors.email = 'Enter a valid email address or leave it blank.';
+    }
+  }
+
+  // Load items from server cart if not explicitly passed, or normalize passed items
+  let rawCartItems = Array.isArray(req.body?.items) && req.body.items.length > 0
+    ? req.body.items
+    : null;
+
+  if (!rawCartItems) {
+    const serverCart = await getRedisCart({
+      userId: identity.userId,
+      guestToken: identity.guestToken
+    });
+    rawCartItems = serverCart.items || [];
+  }
+
+  try {
+    const totals = await computeTotals({
+      cartItems: rawCartItems,
+      county: String(county || '').trim(),
+      town: String(town || '').trim(),
+      promoCode: String(promoCode || '').trim(),
+      clientDisplayedTotal
+    });
+
+    const isFormComplete = Boolean(
+      normalizedPhone &&
+      String(name || '').trim().length >= 2 &&
+      String(county || '').trim() &&
+      String(town || '').trim() &&
+      String(address || '').trim().length >= 3 &&
+      Object.keys(fieldErrors).length === 0
+    );
+
+    if (isFormComplete && sessionId) {
+      await recordFunnelEvent({ sessionId, event: 'details_completed' });
+    }
+
+    return res.status(200).json({
+      success: Object.keys(fieldErrors).length === 0,
+      valid: isFormComplete,
+      errors: fieldErrors,
+      contact: {
+        name: String(name || '').trim(),
+        phone: normalizedPhone,
+        email: email ? sanitizeEmail(email) : ''
+      },
+      shipping: {
+        county: String(county || '').trim(),
+        town: String(town || '').trim(),
+        address: String(address || '').trim()
+      },
+      ...totals,
+      data: {
+        valid: isFormComplete,
+        errors: fieldErrors,
+        ...totals
+      }
+    });
+  } catch (error) {
+    if (error instanceof PricingError) {
+      return res.status(error.statusCode || 400).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+        details: error.details,
+        errors: fieldErrors
+      });
+    }
+    throw error;
+  }
+});
+
+// @desc    Save or update guest CheckoutDraft (storage only; requires valid phone)
+// @route   PUT /api/checkout/draft
+// @access  Public (optionalAuth)
+export const saveCheckoutDraft = asyncHandler(async (req, res) => {
+  const identity = getIdentityFromReq(req, res);
+  if (!identity.guestTokenHash) {
+    return res.status(401).json({
+      success: false,
+      message: 'Guest session is required to save a checkout draft.'
+    });
+  }
+
+  const body = sanitizeObject(req.body || {});
+  let normalizedPhone;
+  try {
+    normalizedPhone = formatMpesaPhoneNumber(String(body.phone || ''));
+  } catch (err) {
+    return res.status(400).json({
+      success: false,
+      code: 'INVALID_PHONE',
+      message: err.message
+    });
+  }
+
+  const contactConsent = body.contactConsent === true;
+  const update = {
+    guestTokenHash: identity.guestTokenHash,
+    phone: normalizedPhone,
+    name: String(body.name || '').trim().slice(0, 120),
+    county: String(body.county || '').trim().slice(0, 80),
+    town: String(body.town || '').trim().slice(0, 120),
+    address: String(body.address || '').trim().slice(0, 300),
+    contactConsent,
+    updatedAt: new Date()
+  };
+
+  const draft = await CheckoutDraft.findOneAndUpdate(
+    { guestTokenHash: identity.guestTokenHash },
+    { $set: update },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  ).lean();
+
+  return res.status(200).json({
+    success: true,
+    data: {
+      phone: draft.phone,
+      name: draft.name,
+      county: draft.county,
+      town: draft.town,
+      address: draft.address,
+      contactConsent: Boolean(draft.contactConsent),
+      updatedAt: draft.updatedAt
+    }
+  });
+});
+
+// @desc    Get saved CheckoutDraft for current guest session
+// @route   GET /api/checkout/draft
+// @access  Public (optionalAuth)
+export const getCheckoutDraft = asyncHandler(async (req, res) => {
+  const identity = getIdentityFromReq(req, res);
+  if (!identity.guestTokenHash) {
+    return res.status(200).json({ success: true, data: null });
+  }
+  const draft = await CheckoutDraft.findOne({ guestTokenHash: identity.guestTokenHash })
+    .select('phone name county town address contactConsent updatedAt -_id')
+    .lean();
+
+  return res.status(200).json({
+    success: true,
+    data: draft || null
+  });
+});
 
 // Security validation for checkout window
 const validateSecurityToken = (req, res, next) => {

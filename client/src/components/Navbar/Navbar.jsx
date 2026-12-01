@@ -1,5 +1,5 @@
 import React, { useState, useContext, useEffect } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   FaShoppingBag,
@@ -145,8 +145,13 @@ function Navbar() {
         className={`header ${(isScrolled || location.pathname !== '/') ? 'header--scrolled' : ''} ${isPortalRoute ? 'header--portal-route' : ''}`}
       >
         <div className="header__container">
-          {/* Logo Signature */}
-          <div className="header__logo" onClick={() => navigate('/')} title="Rerendet Coffee">
+          {/* Logo Signature as Link */}
+          <Link
+            to="/"
+            className="header__logo"
+            title={publicSettings?.store?.name || "Rerendet Coffee"}
+            aria-label={`${publicSettings?.store?.name || 'Rerendet Coffee'} Home`}
+          >
             <img
               src={publicSettings?.store?.logo || "/rerendet-logo.png"}
               alt={publicSettings?.store?.name || "Rerendet Coffee"}
@@ -156,7 +161,7 @@ function Navbar() {
                 e.target.src = '/rerendet-logo.png';
               }}
             />
-          </div>
+          </Link>
 
           {/* Desktop Navigation */}
           <nav className="header__nav">

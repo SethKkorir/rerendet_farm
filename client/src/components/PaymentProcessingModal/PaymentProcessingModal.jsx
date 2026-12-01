@@ -67,13 +67,17 @@ const PaymentProcessingModal = ({
     onCancel
 }) => {
     const { token, publicSettings } = useContext(AppContext);
-    const [status, setStatus] = useState('processing'); // 'processing' | 'success' | 'failed' | 'retrying'
+    const [status, setStatus] = useState('processing');
     const [failureDetails, setFailureDetails] = useState(null);
     const [transactionId, setTransactionId] = useState('');
     const [activePhone, setActivePhone] = useState(phone || '');
     const [showPhoneEditor, setShowPhoneEditor] = useState(false);
     const [tempPhone, setTempPhone] = useState(phone || '');
     const pollIntervalRef = useRef(null);
+    const requestIdempotencyKeyRef = useRef(null);
+    const activeAttemptIdRef = useRef(null);
+    const startedRef = useRef(false);
+    const completionNotifiedRef = useRef(false);
 
     useEffect(() => {
         if (phone) {
@@ -96,16 +100,24 @@ const PaymentProcessingModal = ({
             setFailureDetails(null);
             setTransactionId('');
             setShowPhoneEditor(false);
+            startedRef.current = false;
+            completionNotifiedRef.current = false;
             return;
         }
 
-        const phoneToUse = activePhone || phone;
+        if (startedRef.current) return;
+        startedRef.current = true;
 
         if (paymentMethod === 'mpesa') {
-            if (orderId && phoneToUse && phoneToUse !== '0700000000') {
-                triggerRealMpesaPayment(phoneToUse);
+            const phoneToUse = activePhone || phone;
+            if (!orderId || !phoneToUse) {
+                setStatus('failed');
+                setFailureDetails({
+                    title: 'Payment Details Required',
+                    message: 'A valid order and M-Pesa phone number are required to start payment.'
+                });
             } else {
-                simulateMpesaPayment(phoneToUse);
+                triggerRealMpesaPayment(phoneToUse);
             }
         } else if (paymentMethod === 'card') {
             simulateCardPayment();
@@ -114,124 +126,148 @@ const PaymentProcessingModal = ({
         return () => clearActiveInterval();
     }, [isOpen, paymentMethod, orderId]);
 
+    const handleAttemptStatus = (result) => {
+        const statusValue = String(result?.status || result?.data?.status || '').toUpperCase();
+        const attemptId = result?.paymentId || result?.data?.paymentId;
+        const receiptNumber = result?.receiptNumber || result?.data?.receiptNumber;
+
+        if (attemptId) activeAttemptIdRef.current = attemptId;
+        if (result?.checkoutRequestId || result?.data?.checkoutRequestId) {
+            setTransactionId(result.checkoutRequestId || result.data.checkoutRequestId);
+        } else if (attemptId) {
+            setTransactionId(attemptId);
+        }
+
+        if (statusValue === 'SUCCESS') {
+            clearActiveInterval();
+            setStatus('success');
+            if (!completionNotifiedRef.current) {
+                completionNotifiedRef.current = true;
+                setTimeout(() => {
+                    onSuccess?.({
+                        transactionId: receiptNumber || transactionId || attemptId,
+                        receiptNumber,
+                        method: 'mpesa'
+                    });
+                }, 800);
+            }
+        } else if (statusValue === 'FAILED' || statusValue === 'CANCELLED') {
+            clearActiveInterval();
+            setStatus('failed');
+            setFailureDetails(getFailureDetails(
+                result?.resultCode || result?.data?.resultCode,
+                result?.message || result?.data?.message || 'M-Pesa did not complete the payment.',
+                amount
+            ));
+        } else if (statusValue === 'RECONCILIATION_REQUIRED' || statusValue === 'UNKNOWN') {
+            clearActiveInterval();
+            setStatus('review');
+            setFailureDetails({
+                title: 'Payment Status Needs Checking',
+                message: result?.reconciliationNote || result?.data?.reconciliationNote ||
+                    'We could not confirm the payment yet. Do not retry; your order is being checked.'
+            });
+        } else if (statusValue) {
+            setStatus('processing');
+        }
+    };
+
     const triggerRealMpesaPayment = async (phoneToUse = activePhone) => {
         clearActiveInterval();
         setStatus('processing');
         setFailureDetails(null);
         setShowPhoneEditor(false);
+        if (!requestIdempotencyKeyRef.current) {
+            requestIdempotencyKeyRef.current = globalThis.crypto?.randomUUID
+                ? globalThis.crypto.randomUUID()
+                : `mpesa-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        }
 
         try {
             const response = await fetch('/api/payments/mpesa/stk', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${token}`
+                    'Authorization': `Bearer ${token}`,
+                    'Idempotency-Key': requestIdempotencyKeyRef.current
                 },
                 body: JSON.stringify({ orderId, phoneNumber: phoneToUse })
             });
 
             const result = await response.json();
-
-            if (response.status === 202 && result.retrying) {
-                setStatus('retrying');
+            if (result.paymentId || result.data?.paymentId) {
+                activeAttemptIdRef.current = result.paymentId || result.data.paymentId;
+            }
+            if (!response.ok && !result.status) {
+                setStatus('failed');
+                setFailureDetails(getFailureDetails(null, result.message || 'Payment initiation failed.', amount));
                 return;
             }
-
-            if (!result.success) {
-                throw new Error(result.message || 'Payment initiation failed');
+            handleAttemptStatus(result);
+            if (!['SUCCESS', 'FAILED', 'CANCELLED', 'RECONCILIATION_REQUIRED'].includes(
+                String(result.status || result.data?.status || '').toUpperCase()
+            )) {
+                const paymentId = result.paymentId || result.data?.paymentId;
+                if (paymentId) pollPaymentStatus(paymentId);
             }
-
-            setTransactionId(result.checkoutRequestId || '');
-            pollPaymentStatus(result.checkoutRequestId);
-
         } catch (error) {
-            const details = getFailureDetails(null, error.message, amount);
-            setStatus('failed');
-            setFailureDetails(details);
+            try {
+                const statusResponse = await fetch(
+                    `/api/payments/mpesa/attempt/${encodeURIComponent(requestIdempotencyKeyRef.current)}`,
+                    { headers: { 'Authorization': `Bearer ${token}` } }
+                );
+                const statusResult = await statusResponse.json();
+                if (statusResponse.ok && statusResult.success) {
+                    handleAttemptStatus(statusResult);
+                    if (!['SUCCESS', 'FAILED', 'CANCELLED', 'RECONCILIATION_REQUIRED'].includes(
+                        String(statusResult.status || '').toUpperCase()
+                    ) && statusResult.paymentId) {
+                        pollPaymentStatus(statusResult.paymentId);
+                    }
+                    return;
+                }
+            } catch (statusError) {
+                console.error('Unable to recover M-Pesa request status:', statusError);
+            }
+            setStatus('review');
+            setFailureDetails({
+                title: 'Payment Status Needs Checking',
+                message: 'The request could not be confirmed. Do not retry until the order status is checked.'
+            });
         }
     };
 
-    const pollPaymentStatus = (checkoutRequestId) => {
+    const pollPaymentStatus = (paymentId) => {
         clearActiveInterval();
         let attempts = 0;
-        const maxAttempts = 24; // 72s total
+        const maxAttempts = 18;
 
         pollIntervalRef.current = setInterval(async () => {
             attempts++;
             if (attempts > maxAttempts) {
                 clearActiveInterval();
-                setStatus('failed');
-                setFailureDetails(getFailureDetails('1037', 'Prompt timed out', amount));
+                setStatus('pending');
                 return;
             }
 
             try {
-                const response = await fetch(`/api/payments/mpesa/status/${checkoutRequestId}`, {
+                const response = await fetch(`/api/payments/${paymentId}/status`, {
                     headers: { 'Authorization': `Bearer ${token}` }
                 });
 
                 const result = await response.json();
-                if (result.success) {
-                    if (result.status === 'SUCCESS') {
+                if (response.ok && result.success) {
+                    handleAttemptStatus(result);
+                    if (['SUCCESS', 'FAILED', 'CANCELLED', 'RECONCILIATION_REQUIRED', 'UNKNOWN'].includes(
+                        String(result.status || '').toUpperCase()
+                    )) {
                         clearActiveInterval();
-                        setStatus('success');
-                        setTimeout(() => {
-                            onSuccess?.({ transactionId: checkoutRequestId, method: 'mpesa' });
-                        }, 1000);
-                    } else if (result.status === 'FAILED') {
-                        clearActiveInterval();
-                        setStatus('failed');
-                        setFailureDetails(getFailureDetails(result.resultCode, result.message, amount));
                     }
                 }
-            } catch (err) {
-                console.error('Polling error:', err);
+            } catch (pollError) {
+                console.error('M-Pesa status polling error:', pollError);
             }
-        }, 3000);
-    };
-
-    const simulateMpesaPayment = async (phoneToUse = activePhone) => {
-        clearActiveInterval();
-        setStatus('processing');
-        setFailureDetails(null);
-        setShowPhoneEditor(false);
-
-        await new Promise(resolve => setTimeout(resolve, 2200));
-
-        const isSuccess = Math.random() > 0.15;
-
-        if (isSuccess) {
-            const txId = `WS_CO_${Date.now()}`;
-            try {
-                if (orderNumber) {
-                    await fetch('/api/payments/mpesa/callback', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            orderNumber,
-                            amount,
-                            transactionId: txId,
-                            status: 'Success'
-                        })
-                    });
-                }
-            } catch (_) {}
-            setTransactionId(txId);
-            setStatus('success');
-            setTimeout(() => {
-                onSuccess?.({ transactionId: txId, method: 'mpesa' });
-            }, 1000);
-        } else {
-            const mockFailures = [
-                { code: '1', desc: 'Insufficient funds' },
-                { code: '2001', desc: 'Wrong PIN' },
-                { code: '1032', desc: 'Cancelled by user' },
-                { code: '1037', desc: 'Prompt timed out' }
-            ];
-            const chosen = mockFailures[Math.floor(Math.random() * mockFailures.length)];
-            setStatus('failed');
-            setFailureDetails(getFailureDetails(chosen.code, chosen.desc, amount));
-        }
+        }, 5000);
     };
 
     const simulateCardPayment = async () => {
@@ -239,38 +275,34 @@ const PaymentProcessingModal = ({
         setStatus('processing');
         setFailureDetails(null);
 
-        await new Promise(resolve => setTimeout(resolve, 2000));
+        try {
+            const payRes = await fetch('/api/payments/card', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify({
+                    orderId,
+                    cardDetails: { brand: 'visa', cardNumber: '4242' }
+                })
+            });
+            const payData = await payRes.json();
+            if (!payRes.ok || !payData.success || !payData.data?.transactionId) {
+                throw new Error(payData.message || 'Card payment could not be completed.');
+            }
 
-        const isSuccess = Math.random() > 0.1;
-        if (isSuccess) {
-            let txId = `CRD_${Date.now()}`;
-            try {
-                if (orderId) {
-                    const payRes = await fetch('/api/payments/card', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Authorization': `Bearer ${token}`
-                        },
-                        body: JSON.stringify({
-                            orderId,
-                            cardDetails: { brand: 'visa', cardNumber: '4242' }
-                        })
-                    });
-                    const payData = await payRes.json();
-                    if (payData?.data?.transactionId) txId = payData.data.transactionId;
-                }
-            } catch (_) {}
+            const txId = payData.data.transactionId;
             setTransactionId(txId);
             setStatus('success');
             setTimeout(() => {
                 onSuccess?.({ transactionId: txId, method: 'card' });
             }, 1000);
-        } else {
+        } catch (error) {
             setStatus('failed');
             setFailureDetails({
-                title: 'Card Declined',
-                message: 'Your card was declined by the bank. Please try another method.'
+                title: 'Card Payment Unavailable',
+                message: error.message || 'Card payment could not be completed. Please choose another method.'
             });
         }
     };
@@ -278,13 +310,55 @@ const PaymentProcessingModal = ({
     const handleRetry = () => {
         const targetPhone = activePhone || phone;
         if (paymentMethod === 'mpesa') {
-            if (orderId && targetPhone && targetPhone !== '0700000000') {
+            if (orderId && targetPhone) {
+                requestIdempotencyKeyRef.current = null;
+                activeAttemptIdRef.current = null;
+                completionNotifiedRef.current = false;
                 triggerRealMpesaPayment(targetPhone);
             } else {
-                simulateMpesaPayment(targetPhone);
+                setStatus('failed');
+                setFailureDetails({
+                    title: 'Payment Details Required',
+                    message: 'A valid order and M-Pesa phone number are required to retry.'
+                });
             }
         } else {
             simulateCardPayment();
+        }
+    };
+
+    const handleCheckStatus = async () => {
+        const key = requestIdempotencyKeyRef.current;
+        const paymentId = activeAttemptIdRef.current;
+        const endpoint = paymentId
+            ? `/api/payments/${paymentId}/status`
+            : key
+                ? `/api/payments/mpesa/attempt/${encodeURIComponent(key)}`
+                : null;
+
+        if (!endpoint) return;
+        clearActiveInterval();
+        setStatus('processing');
+        try {
+            const response = await fetch(endpoint, {
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            const result = await response.json();
+            if (!response.ok || !result.success) {
+                throw new Error(result.message || 'Could not retrieve payment status.');
+            }
+            handleAttemptStatus(result);
+            if (!['SUCCESS', 'FAILED', 'CANCELLED', 'RECONCILIATION_REQUIRED', 'UNKNOWN'].includes(
+                String(result.status || '').toUpperCase()
+            )) {
+                pollPaymentStatus(result.paymentId || paymentId);
+            }
+        } catch (error) {
+            setStatus('pending');
+            setFailureDetails({
+                title: 'Payment Is Still Being Checked',
+                message: error.message || 'Please check the order again shortly.'
+            });
         }
     };
 
@@ -375,6 +449,17 @@ const PaymentProcessingModal = ({
                         </div>
                     )}
 
+                    {(status === 'pending' || status === 'review') && (
+                        <div className="ppm-clean-box">
+                            <p className="ppm-box-title">
+                                {failureDetails?.title || 'Payment is still processing'}
+                            </p>
+                            <p className="ppm-box-sub">
+                                {failureDetails?.message || 'We are waiting for M-Pesa confirmation. Do not send another payment.'}
+                            </p>
+                        </div>
+                    )}
+
                     {/* 2. SUCCESS STATE */}
                     {status === 'success' && (
                         <div className="ppm-clean-box">
@@ -425,13 +510,24 @@ const PaymentProcessingModal = ({
 
                     {/* Action Buttons */}
                     <div className="ppm-button-group">
-                        {status === 'processing' && (
+                        {(status === 'processing' || status === 'pending' || status === 'review') && (
                             <button
                                 type="button"
                                 className="ppm-btn-ghost"
                                 onClick={handleDifferentMethod}
                             >
-                                Cancel Prompt
+                                Close
+                            </button>
+                        )}
+
+                        {(status === 'pending' || status === 'review') && (
+                            <button
+                                type="button"
+                                className="ppm-btn-primary"
+                                onClick={handleCheckStatus}
+                            >
+                                <FaRedo className="ppm-btn-icon" />
+                                Check Status
                             </button>
                         )}
 

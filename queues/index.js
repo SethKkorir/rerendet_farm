@@ -60,6 +60,8 @@ export let emailQueue;
 export let subscriptionQueue;
 export let retryQueue;
 export let callbackDLQ;
+export let stkReconcileQueue;
+export let smsQueue;
 
 if (useRealQueues) {
   console.log('🚀 [BullMQ] Initializing real Redis queues...');
@@ -122,12 +124,40 @@ if (useRealQueues) {
     }
   });
 
-  console.log('🚀 [BullMQ] Real queues initialized successfully (Email • Subscription • STK Retry • Callback DLQ)');
+  stkReconcileQueue = new Queue('stkReconcileQueue', {
+    connection,
+    defaultJobOptions: {
+      attempts: 2,
+      backoff: {
+        type: 'fixed',
+        delay: 30 * 1000
+      },
+      removeOnComplete: true,
+      removeOnFail: false
+    }
+  });
+
+  smsQueue = new Queue('smsQueue', {
+    connection,
+    defaultJobOptions: {
+      attempts: 3,
+      backoff: {
+        type: 'exponential',
+        delay: 5000
+      },
+      removeOnComplete: true,
+      removeOnFail: false
+    }
+  });
+
+  console.log('🚀 [BullMQ] Real queues initialized successfully (Email • Subscription • STK Retry • STK Reconcile • SMS • Callback DLQ)');
 } else {
   console.warn('⚠️  [BullMQ] Redis is offline. Initializing MockQueues for development fallback.');
   emailQueue = new MockQueue('emailQueue');
   subscriptionQueue = new MockQueue('subscriptionQueue');
   retryQueue = new MockQueue('retryQueue');
   callbackDLQ = new MockQueue('callbackDLQ');
+  stkReconcileQueue = new MockQueue('stkReconcileQueue');
+  smsQueue = new MockQueue('smsQueue');
 }
 

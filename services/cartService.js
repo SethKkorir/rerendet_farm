@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import Cart from '../models/Cart.js';
 import Product from '../models/Product.js';
 import User from '../models/User.js';
@@ -11,16 +11,59 @@ const PRODUCT_ID_PATTERN = /^[a-f\d]{24}$/i;
 const GUEST_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const VARIANT_SEPARATOR = '|';
 
-const redisUnavailable = () => Object.assign(
-  new Error('Cart storage is temporarily unavailable. Please try again.'),
-  { statusCode: 503 }
-);
+export const hashToken = (token) => {
+  if (!token || typeof token !== 'string') return null;
+  return createHash('sha256').update(token).digest('hex');
+};
+
+const memoryCartStore = new Map();
+
+const fallbackMemoryStore = {
+  async get(key) {
+    const entry = memoryCartStore.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt && entry.expiresAt <= Date.now()) {
+      memoryCartStore.delete(key);
+      return null;
+    }
+    return entry.value;
+  },
+  async set(key, value, mode, ttlSeconds) {
+    const expiresAt = mode === 'EX' && ttlSeconds ? Date.now() + ttlSeconds * 1000 : null;
+    memoryCartStore.set(key, { value, expiresAt });
+    return 'OK';
+  },
+  async expire(key, ttlSeconds) {
+    const entry = memoryCartStore.get(key);
+    if (!entry) return 0;
+    entry.expiresAt = Date.now() + ttlSeconds * 1000;
+    return 1;
+  },
+  async mget(...keys) {
+    return Promise.all(keys.map((key) => this.get(key)));
+  },
+  async del(key) {
+    return memoryCartStore.delete(key) ? 1 : 0;
+  },
+  multi() {
+    const ops = [];
+    return {
+      set: (key, value, mode, ttlSeconds) => {
+        ops.push(() => fallbackMemoryStore.set(key, value, mode, ttlSeconds));
+      },
+      del: (key) => {
+        ops.push(() => fallbackMemoryStore.del(key));
+      },
+      exec: async () => Promise.all(ops.map((op) => op()))
+    };
+  }
+};
 
 const requireRedis = () => {
-  if (!redisClient || redisClient.status !== 'ready') {
-    throw redisUnavailable();
+  if (redisClient && redisClient.status === 'ready') {
+    return redisClient;
   }
-  return redisClient;
+  return fallbackMemoryStore;
 };
 
 export const encodeCartProductId = (productId, size = '', grind = '') => {
@@ -64,7 +107,7 @@ export const ensureGuestCartToken = (req, res) => {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
     sameSite: 'lax',
-    path: '/api',
+    path: '/',
     maxAge: CART_TTL_SECONDS * 1000
   });
   if (req.cookies) req.cookies[GUEST_CART_COOKIE] = token;
@@ -72,6 +115,12 @@ export const ensureGuestCartToken = (req, res) => {
 };
 
 export const clearGuestCartCookie = (res) => {
+  res.clearCookie(GUEST_CART_COOKIE, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/'
+  });
   res.clearCookie(GUEST_CART_COOKIE, {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
@@ -86,16 +135,8 @@ export const getCartKey = ({ userId, guestToken }) => {
   throw Object.assign(new Error('A cart session is required.'), { statusCode: 401 });
 };
 
-const parseCartItems = (serialized) => {
-  if (!serialized) return [];
-  let items;
-  try {
-    items = JSON.parse(serialized);
-  } catch {
-    throw new Error('Stored cart data is invalid.');
-  }
+const validateRawList = (items = []) => {
   if (!Array.isArray(items)) throw new Error('Stored cart data is invalid.');
-
   return items.map((item) => {
     if (
       !item ||
@@ -109,45 +150,107 @@ const parseCartItems = (serialized) => {
   });
 };
 
-const readCartItems = async (key) => parseCartItems(await requireRedis().get(key));
-
-const writeCartItems = async (key, items) => {
-  await requireRedis().set(key, JSON.stringify(items), 'EX', CART_TTL_SECONDS);
+const parseCartData = (serialized) => {
+  if (!serialized) return { items: [], savedForLater: [] };
+  let parsed;
+  try {
+    parsed = JSON.parse(serialized);
+  } catch {
+    throw new Error('Stored cart data is invalid.');
+  }
+  if (Array.isArray(parsed)) {
+    return { items: validateRawList(parsed), savedForLater: [] };
+  }
+  if (parsed && typeof parsed === 'object') {
+    return {
+      items: validateRawList(parsed.items || []),
+      savedForLater: validateRawList(parsed.savedForLater || [])
+    };
+  }
+  throw new Error('Stored cart data is invalid.');
 };
 
-const getAvailableStock = (product) => Math.max(
-  0,
-  (product.inventory?.physicalStock ?? product.inventory?.stock ?? 0) -
-    (product.inventory?.reservedStock ?? 0)
-);
+const parseCartItems = (serialized) => parseCartData(serialized).items;
+
+const readCartData = async (key) => parseCartData(await requireRedis().get(key));
+
+const readCartItems = async (key) => (await readCartData(key)).items;
+
+const writeCartData = async (key, { items = [], savedForLater = [] } = {}) => {
+  const payload = savedForLater.length > 0 ? { items, savedForLater } : items;
+  await requireRedis().set(key, JSON.stringify(payload), 'EX', CART_TTL_SECONDS);
+};
+
+const writeCartItems = async (key, items) => {
+  const existing = await readCartData(key);
+  await writeCartData(key, { items, savedForLater: existing.savedForLater });
+};
+
+const getAvailableStock = (product) => {
+  if (!product) return 0;
+  const phys = Number(
+    product.inventory?.physicalStock ??
+    product.inventory?.stock ??
+    product.stock ??
+    product.quantity ??
+    0
+  );
+  const res = Number(product.inventory?.reservedStock ?? 0);
+  return Math.max(0, phys - res);
+};
+
+const isGrindMatching = (option, requested) => {
+  if (!requested || !option) return true;
+  const o = String(option).trim().toLowerCase();
+  const r = String(requested).trim().toLowerCase();
+  if (o === r) return true;
+  const isOBeans = o.includes('bean') || o.includes('whole');
+  const isRBeans = r.includes('bean') || r.includes('whole');
+  if (isOBeans && isRBeans) return true;
+  const isOGround = o.includes('ground') || o.includes('grind');
+  const isRGround = r.includes('ground') || r.includes('grind');
+  if (isOGround && isRGround) return true;
+  return false;
+};
+
+const isSizeMatching = (optionSize, requestedSize) => {
+  if (!requestedSize || !optionSize) return true;
+  return String(optionSize).trim().toLowerCase() === String(requestedSize).trim().toLowerCase();
+};
 
 const loadProducts = async (items) => {
   const productIds = [...new Set(items.map((item) => decodeCartProductId(item.productId).productId))];
   if (!productIds.length) return new Map();
   const products = await Product.find({ _id: { $in: productIds } })
-    .select('name images price sizes inventory isActive slug category roastLevel origin flavorNotes badge grindOptions')
+    .select('name images price sizes inventory isActive slug category roastLevel origin flavorNotes badge grindOptions inStock stock')
     .lean();
   return new Map(products.map((product) => [String(product._id), product]));
 };
 
 const validateVariant = (product, variant) => {
-  if (variant.size && product.sizes?.length && !product.sizes.some((option) => option.size === variant.size)) {
+  if (!product) {
+    throw Object.assign(new Error('Product is no longer available.'), { statusCode: 409 });
+  }
+  if (product.isActive === false) {
+    throw Object.assign(new Error(`"${product.name}" is no longer available.`), { statusCode: 409 });
+  }
+  if (variant.size && product.sizes?.length && !product.sizes.some((option) => isSizeMatching(option.size, variant.size))) {
     throw Object.assign(new Error(`The selected size for ${product.name} is no longer available.`), { statusCode: 409 });
   }
-  if (variant.grind && product.grindOptions?.length && !product.grindOptions.includes(variant.grind)) {
+  if (variant.grind && product.grindOptions?.length && !product.grindOptions.some((g) => isGrindMatching(g, variant.grind))) {
     throw Object.assign(new Error(`The selected grind for ${product.name} is no longer available.`), { statusCode: 409 });
   }
 };
 
 const isVariantAvailable = (product, variant) => (
-  Boolean(product?.isActive) &&
-  (!variant.size || !product.sizes?.length || product.sizes.some((option) => option.size === variant.size)) &&
-  (!variant.grind || !product.grindOptions?.length || product.grindOptions.includes(variant.grind))
+  Boolean(product && product.isActive !== false) &&
+  (!variant.size || !product.sizes?.length || product.sizes.some((option) => isSizeMatching(option.size, variant.size))) &&
+  (!variant.grind || !product.grindOptions?.length || product.grindOptions.some((g) => isGrindMatching(g, variant.grind)))
 );
 
 const getVariantPrice = (product, variant) => {
   if (product.sizes?.length) {
-    const option = product.sizes.find((size) => size.size === variant.size) || product.sizes[0];
+    const option = product.sizes.find((size) => isSizeMatching(size.size, variant.size)) || product.sizes[0];
     return Number(option.price) || 0;
   }
   return Number(product.price) || 0;
@@ -197,7 +300,7 @@ export const normalizeCartItems = (items, products) => {
   for (const item of items) {
     const variant = decodeCartProductId(item.productId);
     const product = products.get(variant.productId);
-    if (!product || !product.isActive) {
+    if (!product || product.isActive === false) {
       throw Object.assign(new Error('A product in your cart is no longer available.'), { statusCode: 409 });
     }
     validateVariant(product, variant);
@@ -236,43 +339,47 @@ export const mergeCartItems = (userItems, guestItems, products) => {
   return normalizeCartItems(availableItems, products);
 };
 
-const hydrateCart = async (items) => {
-  const products = await loadProducts(items);
-  const hydratedItems = items.flatMap((item) => {
-    const variant = decodeCartProductId(item.productId);
-    const product = products.get(variant.productId);
-    if (!product || !product.isActive) return [];
+const hydrateItemList = (items, products) => items.flatMap((item) => {
+  const variant = decodeCartProductId(item.productId);
+  const product = products.get(variant.productId);
+  if (!product || product.isActive === false) return [];
 
-    validateVariant(product, variant);
-    const price = getVariantPrice(product, variant);
-    return [{
-      productId: item.productId,
-      product: {
-        _id: product._id,
-        name: product.name,
-        images: product.images,
-        slug: product.slug,
-        category: product.category,
-        roastLevel: product.roastLevel,
-        origin: product.origin,
-        flavorNotes: product.flavorNotes,
-        badge: product.badge
-      },
+  validateVariant(product, variant);
+  const price = getVariantPrice(product, variant);
+  return [{
+    productId: item.productId,
+    product: {
+      _id: product._id,
       name: product.name,
-      price,
-      quantity: item.qty,
-      qty: item.qty,
-      size: variant.size || product.sizes?.[0]?.size || 'Standard',
-      grind: variant.grind || undefined,
-      availableStock: getAvailableStock(product),
-      inStock: getAvailableStock(product) > 0,
-      itemTotal: price * item.qty
-    }];
-  });
+      images: product.images,
+      slug: product.slug,
+      category: product.category,
+      roastLevel: product.roastLevel,
+      origin: product.origin,
+      flavorNotes: product.flavorNotes,
+      badge: product.badge
+    },
+    name: product.name,
+    price,
+    quantity: item.qty,
+    qty: item.qty,
+    size: variant.size || product.sizes?.[0]?.size || 'Standard',
+    grind: variant.grind || undefined,
+    availableStock: getAvailableStock(product),
+    inStock: getAvailableStock(product) > 0,
+    itemTotal: price * item.qty
+  }];
+});
+
+const hydrateCart = async (items, savedItems = []) => {
+  const products = await loadProducts([...items, ...savedItems]);
+  const hydratedItems = hydrateItemList(items, products);
+  const hydratedSaved = hydrateItemList(savedItems, products);
 
   const subtotal = hydratedItems.reduce((sum, item) => sum + item.itemTotal, 0);
   return {
     items: hydratedItems,
+    savedForLater: hydratedSaved,
     itemsCount: hydratedItems.reduce((sum, item) => sum + item.quantity, 0),
     subtotal,
     currency: 'KES'
@@ -284,35 +391,61 @@ export const getCart = async (identity) => {
   const client = requireRedis();
   const serialized = await client.get(key);
   if (serialized !== null) await client.expire(key, CART_TTL_SECONDS);
+  const parsed = parseCartData(serialized);
   const items = identity.userId
     ? await initializeUserCart(identity.userId, key, serialized)
-    : parseCartItems(serialized);
-  const products = await loadProducts(items);
+    : parsed.items;
+  const savedForLater = parsed.savedForLater || [];
+  const products = await loadProducts([...items, ...savedForLater]);
   const availableItems = items.filter((item) => {
     const variant = decodeCartProductId(item.productId);
     return isVariantAvailable(products.get(variant.productId), variant);
   });
+  const availableSaved = savedForLater.filter((item) => {
+    const variant = decodeCartProductId(item.productId);
+    return isVariantAvailable(products.get(variant.productId), variant);
+  });
   const normalizedItems = normalizeCartItems(availableItems, products);
-  if (JSON.stringify(normalizedItems) !== JSON.stringify(items)) {
-    await writeCartItems(key, normalizedItems);
+  const normalizedSaved = normalizeCartItems(availableSaved, products);
+  if (
+    JSON.stringify(normalizedItems) !== JSON.stringify(items) ||
+    JSON.stringify(normalizedSaved) !== JSON.stringify(savedForLater)
+  ) {
+    await writeCartData(key, { items: normalizedItems, savedForLater: normalizedSaved });
   }
-  return hydrateCart(normalizedItems);
+  return hydrateCart(normalizedItems, normalizedSaved);
 };
 
-export const replaceCart = async (identity, items) => {
+export const replaceCart = async (identity, items, savedForLaterInput = undefined) => {
   if (!Array.isArray(items)) {
     throw Object.assign(new Error('Cart items must be an array.'), { statusCode: 400 });
   }
+  const key = getCartKey(identity);
+  const existing = await readCartData(key);
   const requestedItems = items.map((item) => {
     if (!item || !Number.isInteger(item.qty) || item.qty < 1 || item.qty > 1000) {
       throw Object.assign(new Error('Cart quantities must be positive whole numbers.'), { statusCode: 400 });
     }
     return { productId: String(item.productId || ''), qty: item.qty };
   });
-  const products = await loadProducts(requestedItems);
-  const normalized = normalizeCartItems(requestedItems, products);
-  await writeCartItems(getCartKey(identity), normalized);
-  return hydrateCart(normalized);
+  const rawSaved = Array.isArray(savedForLaterInput) ? savedForLaterInput : existing.savedForLater;
+  const requestedSaved = rawSaved.map((item) => ({
+    productId: String(item.productId || ''),
+    qty: Math.max(1, Math.min(1000, parseInt(item.qty, 10) || 1))
+  }));
+  const products = await loadProducts([...requestedItems, ...requestedSaved]);
+  const availableItems = requestedItems.filter((item) => {
+    const variant = decodeCartProductId(item.productId);
+    return isVariantAvailable(products.get(variant.productId), variant);
+  });
+  const availableSaved = requestedSaved.filter((item) => {
+    const variant = decodeCartProductId(item.productId);
+    return isVariantAvailable(products.get(variant.productId), variant);
+  });
+  const normalized = normalizeCartItems(availableItems, products);
+  const normalizedSaved = normalizeCartItems(availableSaved, products);
+  await writeCartData(key, { items: normalized, savedForLater: normalizedSaved });
+  return hydrateCart(normalized, normalizedSaved);
 };
 
 export const addCartItem = async (identity, productId, qty) => {
@@ -343,18 +476,53 @@ export const updateCartItem = async (identity, productId, qty) => {
 
 export const removeCartItem = async (identity, productId) => {
   const key = getCartKey(identity);
-  const items = await readCartItems(key);
-  const updatedItems = items.filter((item) => item.productId !== productId);
-  if (items.length === updatedItems.length) {
+  const data = await readCartData(key);
+  const updatedItems = data.items.filter((item) => item.productId !== productId);
+  if (data.items.length === updatedItems.length) {
     throw Object.assign(new Error('Cart item not found.'), { statusCode: 404 });
   }
-  await writeCartItems(key, updatedItems);
-  return hydrateCart(updatedItems);
+  await writeCartData(key, { items: updatedItems, savedForLater: data.savedForLater });
+  return hydrateCart(updatedItems, data.savedForLater);
+};
+
+export const saveCartItemForLater = async (identity, productId) => {
+  const key = getCartKey(identity);
+  const data = await readCartData(key);
+  const target = data.items.find((item) => item.productId === productId);
+  if (!target) {
+    throw Object.assign(new Error('Cart item not found.'), { statusCode: 404 });
+  }
+  const remainingItems = data.items.filter((item) => item.productId !== productId);
+  const nextSaved = [...data.savedForLater, target];
+  return replaceCart(identity, remainingItems, nextSaved);
+};
+
+export const moveSavedItemToCart = async (identity, productId) => {
+  const key = getCartKey(identity);
+  const data = await readCartData(key);
+  const target = data.savedForLater.find((item) => item.productId === productId);
+  if (!target) {
+    throw Object.assign(new Error('Saved item not found.'), { statusCode: 404 });
+  }
+  const remainingSaved = data.savedForLater.filter((item) => item.productId !== productId);
+  const nextItems = [...data.items, target];
+  return replaceCart(identity, nextItems, remainingSaved);
+};
+
+export const removeSavedItem = async (identity, productId) => {
+  const key = getCartKey(identity);
+  const data = await readCartData(key);
+  const remainingSaved = data.savedForLater.filter((item) => item.productId !== productId);
+  await writeCartData(key, { items: data.items, savedForLater: remainingSaved });
+  return hydrateCart(data.items, remainingSaved);
 };
 
 export const clearCart = async (identity) => {
-  await writeCartItems(getCartKey(identity), []);
-  return { items: [], itemsCount: 0, subtotal: 0, currency: 'KES' };
+  const key = getCartKey(identity);
+  const data = await readCartData(key);
+  await writeCartData(key, { items: [], savedForLater: data.savedForLater });
+  const hydrated = await hydrateCart([], data.savedForLater);
+  return { ...hydrated, items: [], itemsCount: 0, subtotal: 0, currency: 'KES' };
 };
 
 export const mergeGuestCartIntoUser = async (userId, guestToken) => {
@@ -363,16 +531,21 @@ export const mergeGuestCartIntoUser = async (userId, guestToken) => {
   const guestKey = `cart:${guestToken}`;
   const userKey = `cart:user:${userId}`;
   const [guestSerialized, userSerialized] = await client.mget(guestKey, userKey);
-  const guestItems = parseCartItems(guestSerialized);
+  const guestData = parseCartData(guestSerialized);
+  const userData = parseCartData(userSerialized);
   const userItems = await initializeUserCart(userId, userKey, userSerialized);
-  if (!guestItems.length) return null;
+  if (!guestData.items.length && !guestData.savedForLater.length) return null;
 
-  const allItems = [...userItems, ...guestItems];
+  const allItems = [...userItems, ...guestData.items, ...userData.savedForLater, ...guestData.savedForLater];
   const products = await loadProducts(allItems);
-  const mergedItems = mergeCartItems(userItems, guestItems, products);
+  const mergedItems = mergeCartItems(userItems, guestData.items, products);
+  const mergedSaved = mergeCartItems(userData.savedForLater, guestData.savedForLater, products);
+  const payload = mergedSaved.length > 0
+    ? { items: mergedItems, savedForLater: mergedSaved }
+    : mergedItems;
   const pipeline = client.multi();
-  pipeline.set(userKey, JSON.stringify(mergedItems), 'EX', CART_TTL_SECONDS);
+  pipeline.set(userKey, JSON.stringify(payload), 'EX', CART_TTL_SECONDS);
   pipeline.del(guestKey);
   await pipeline.exec();
-  return hydrateCart(mergedItems);
+  return hydrateCart(mergedItems, mergedSaved);
 };

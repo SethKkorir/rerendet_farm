@@ -22,49 +22,76 @@ const API = axios.create({
   withCredentials: true  // Needed so the HttpOnly refresh cookie is sent
 });
 
-// ── In-Memory Token Store ─────────────────────────────────────────────────────
-// Token lives in memory with secure sessionStorage fallback during navigation
-let _accessToken = null;
+// ── In-Memory Token Store (Strictly Role-Scoped: admin vs customer) ───────────
+const _accessTokens = { admin: null, customer: null };
+const resolveScope = (scopeOverride) => {
+  if (scopeOverride === 'admin' || scopeOverride === 'customer') return scopeOverride;
+  if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')) return 'admin';
+  return 'customer';
+};
+const scopeStorageKey = (scope) => (scope === 'admin' ? '__at_admin' : '__at_customer');
 
 export const tokenStore = {
-  get: () => _accessToken || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('__at') : null),
-  set: (t) => {
-    _accessToken = t || null;
+  get: (scopeOverride) => {
+    const scope = resolveScope(scopeOverride);
+    if (_accessTokens[scope]) return _accessTokens[scope];
     if (typeof sessionStorage !== 'undefined') {
+      return sessionStorage.getItem(scopeStorageKey(scope));
+    }
+    return null;
+  },
+  set: (t, scopeOverride) => {
+    const scope = resolveScope(scopeOverride);
+    _accessTokens[scope] = t || null;
+    if (typeof sessionStorage !== 'undefined') {
+      try { sessionStorage.removeItem('__at'); } catch (_) {}
+      const key = scopeStorageKey(scope);
       if (t) {
-        try { sessionStorage.setItem('__at', t); } catch (_) {}
+        try { sessionStorage.setItem(key, t); } catch (_) {}
       } else {
-        try { sessionStorage.removeItem('__at'); } catch (_) {}
+        try { sessionStorage.removeItem(key); } catch (_) {}
       }
     }
   },
-  clear: () => {
-    _accessToken = null;
+  clear: (scopeOverride) => {
+    if (scopeOverride === 'admin' || scopeOverride === 'customer') {
+      _accessTokens[scopeOverride] = null;
+      if (typeof sessionStorage !== 'undefined') {
+        try { sessionStorage.removeItem(scopeStorageKey(scopeOverride)); } catch (_) {}
+        try { sessionStorage.removeItem('__at'); } catch (_) {}
+      }
+      return;
+    }
+    const scope = resolveScope();
+    _accessTokens[scope] = null;
     if (typeof sessionStorage !== 'undefined') {
+      try { sessionStorage.removeItem(scopeStorageKey(scope)); } catch (_) {}
       try { sessionStorage.removeItem('__at'); } catch (_) {}
     }
   },
 };
 
-// ── Request Interceptor — attach access token from memory & declare scope ─────────────────
+// ── Request Interceptor — attach role-scoped access token & declare scope ─────────────────
 API.interceptors.request.use(
   (config) => {
-    const token = tokenStore.get();
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-    // Zero-trust scope header: explicitly declare role-isolated session scope
+    let scope = 'customer';
     if (typeof window !== 'undefined') {
       const isAdminRoute = window.location.pathname.startsWith('/admin') || (config.url && config.url.includes('/admin'));
-      config.headers['X-Auth-Scope'] = isAdminRoute ? 'admin' : 'customer';
+      scope = isAdminRoute ? 'admin' : 'customer';
+      config.headers['X-Auth-Scope'] = scope;
+    }
+    const token = tokenStore.get(scope);
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
     }
     return config;
   },
   (error) => Promise.reject(error)
 );
 
-// ── Response Interceptor — auto-refresh on 401 ───────────────────────────────
+// ── Response Interceptor — single-flight silent refresh on 401 ───────────────
 let isRefreshing = false;
+let activeRefreshPromise = null;
 let refreshSubscribers = [];
 
 const subscribeTokenRefresh = (resolve, reject) => {
@@ -81,6 +108,65 @@ const onTokenRefreshFailed = (error) => {
   refreshSubscribers = [];
 };
 
+export const silentRefreshSession = async (scopeOverride = null, { silentCheck = false } = {}) => {
+  if (activeRefreshPromise) {
+    return activeRefreshPromise;
+  }
+
+  isRefreshing = true;
+  const authScope = scopeOverride || (
+    typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')
+      ? 'admin'
+      : 'customer'
+  );
+
+  activeRefreshPromise = (async () => {
+    const refreshEndpoint = apiBaseUrl.endsWith('/') ? `${apiBaseUrl}auth/refresh` : `${apiBaseUrl}/auth/refresh`;
+    const res = await axios.post(
+      refreshEndpoint,
+      {},
+      {
+        withCredentials: true,
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          'X-Auth-Scope': authScope,
+          ...(silentCheck ? { 'X-Silent-Check': 'true' } : {})
+        }
+      }
+    );
+
+    if (res.data?.success && res.data?.data?.token) {
+      const returnedUser = res.data.data.user;
+      const role = String(returnedUser?.role || returnedUser?.userType || '').toLowerCase();
+      const isReturnedAdmin = ['admin', 'super-admin', 'super_admin', 'owner', 'fulfillment_staff'].includes(role);
+      if (authScope === 'customer' && isReturnedAdmin) {
+        return { authenticated: false, message: 'Admin session isolated from storefront' };
+      }
+      const newToken = res.data.data.token;
+      tokenStore.set(newToken, authScope);
+      onTokenRefreshed(newToken);
+      return {
+        authenticated: true,
+        token: newToken,
+        user: returnedUser
+      };
+    }
+
+    return {
+      authenticated: false,
+      code: res.data?.code,
+      message: res.data?.message || 'No active refresh session'
+    };
+  })();
+
+  try {
+    return await activeRefreshPromise;
+  } finally {
+    isRefreshing = false;
+    activeRefreshPromise = null;
+  }
+};
+
 API.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -91,7 +177,6 @@ API.interceptors.response.use(
 
     // Handle 429 Too Many Requests
     if (error.response?.status === 429) {
-      console.warn('🛑 API Rate limit hit. Cooling down...');
       return Promise.reject(error);
     }
 
@@ -125,54 +210,37 @@ API.interceptors.response.use(
         });
       }
 
-      isRefreshing = true;
-      let refreshSessionMissing = false;
+      const hadActiveSession = Boolean(tokenStore.get());
+      const isAdminRoute = typeof window !== 'undefined' && (window.location.pathname.startsWith('/admin') || (original.url && original.url.includes('/admin')));
+      const authScope = isAdminRoute ? 'admin' : 'customer';
 
       try {
-        console.log('🔄 Attempting silent token refresh...');
-        const refreshEndpoint = apiBaseUrl.endsWith('/') ? `${apiBaseUrl}auth/refresh` : `${apiBaseUrl}/auth/refresh`;
-        const isAdminRoute = typeof window !== 'undefined' && (window.location.pathname.startsWith('/admin') || (original.url && original.url.includes('/admin')));
-        const authScope = isAdminRoute ? 'admin' : 'customer';
+        const result = await silentRefreshSession(authScope, { silentCheck: true });
 
-        const res = await axios.post(refreshEndpoint, {}, { 
-          withCredentials: true,
-          headers: { 
-            'X-Requested-With': 'XMLHttpRequest',
-            'X-Auth-Scope': authScope
-          }
-        });
-
-        if (res.data?.success && res.data?.data?.token) {
-          const newToken = res.data.data.token;
-          tokenStore.set(newToken);
-          
-          // Update original request with the fresh token
-          original.headers['Authorization'] = `Bearer ${newToken}`;
-          
-          isRefreshing = false;
-          onTokenRefreshed(newToken);
-          
+        if (result?.authenticated && result.token) {
+          original.headers['Authorization'] = `Bearer ${result.token}`;
           return API(original);
-        } else {
-          if (res.data?.authenticated === false) {
-            refreshSessionMissing = true;
-          }
-          throw new Error(res.data?.message || 'Refresh response missing token');
         }
+
+        const missingError = new Error(result?.message || 'Session expired');
+        missingError.response = error.response;
+        tokenStore.clear();
+        onTokenRefreshFailed(missingError);
+
+        if (hadActiveSession && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('auth-expired', { detail: { error: missingError, scope: authScope } }));
+        }
+
+        return Promise.reject(missingError);
       } catch (refreshError) {
-        isRefreshing = false;
-        const isDefinitiveAuthFailure = refreshSessionMissing ||
+        const isDefinitiveAuthFailure =
           refreshError.response?.status === 401 ||
           refreshError.response?.status === 403;
-        const hadActiveSession = Boolean(tokenStore.get());
-        const isAdminRoute = typeof window !== 'undefined' && (window.location.pathname.startsWith('/admin') || (original.url && original.url.includes('/admin')));
-        const authScope = isAdminRoute ? 'admin' : 'customer';
 
         if (isDefinitiveAuthFailure) {
           tokenStore.clear();
           onTokenRefreshFailed(refreshError);
 
-          // Dispatch session expired only if server confirmed session is invalid/expired
           if (hadActiveSession && typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('auth-expired', { detail: { error: refreshError, scope: authScope } }));
           }
@@ -267,6 +335,8 @@ export const createInvoice = (payload) => API.post('/admin/invoices', payload);
 export const updateInvoiceStatus = (id, payload) => API.patch(`/admin/invoices/${id}/status`, payload);
 export const deleteInvoice = (id) => API.delete(`/admin/invoices/${id}`);
 export const getTransactions = (params) => API.get('/admin/transactions', { params });
+export const getOrderPaymentsLedger = (params) => API.get('/admin/ledger', { params });
+export const downloadAdminOrderReceiptBlob = (orderId) => API.get('/admin/orders/' + orderId + '/receipt', { responseType: 'blob' });
 export const getTransactionById = (id) => API.get(`/admin/transactions/${id}`);
 export const settlePaymentIssue = (payload) => API.post('/admin/transactions/settle', payload);
 export const queryTransactionGateway = (id) => API.post(`/admin/transactions/${id}/query-gateway`);
@@ -276,8 +346,14 @@ export const getUnsettledPayments = () => API.get('/admin/transactions/unsettled
 export const getProfile = () => API.get('/auth/me');
 
 // ---- Orders / Checkout ----
-export const createOrder = (payload) => API.post('/orders', payload);
-export const getOrderById = (orderId) => API.get(`/orders/${orderId}`);
+export const updateCheckoutDetails = (payload) => API.put('/checkout/details', payload);
+export const saveCheckoutDraft = (payload) => API.put('/checkout/draft', payload);
+export const getCheckoutDraft = () => API.get('/checkout/draft');
+export const createOrder = (payload, config) => API.post('/orders', payload, config);
+export const payOrder = (orderId, payload, config) => API.post(`/orders/${orderId}/pay`, payload, config);
+export const claimOrderPayment = (orderId, payload, config) => API.post(`/orders/${orderId}/claim-payment`, payload, config);
+export const getOrderStatus = (orderId, params) => API.get(`/orders/${orderId}/status`, { params });
+export const getOrderById = (orderId, params) => API.get(`/orders/${orderId}`, { params });
 export const logAbandonedCheckout = (payload) => API.post('/orders/abandoned', payload);
 export const getAbandonedCheckouts = () => API.get('/orders/abandoned');
 
@@ -320,6 +396,7 @@ export const fetchProducts = (params) => API.get('/products', { params });
 export const getProductById = (id) => API.get(`/products/${id}`);
 
 // ---- Extended Reports ----
+export const getFunnelReport = (params) => API.get('/admin/funnel', { params });
 export const getAbandonedCartsReport = () => API.get('/admin/reports/abandoned-carts');
 export const getPaymentsReport = () => API.get('/admin/reports/payments');
 export const getCustomersReport = () => API.get('/admin/reports/customers');

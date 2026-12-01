@@ -19,13 +19,16 @@ const getRequestAccessToken = (req) => {
   const path = (req.originalUrl || req.path || '').toLowerCase();
   const adminSegment = (process.env.ADMIN_PATH_SEGMENT || 'admin').toLowerCase();
   const isAdminPath = path.includes('/api/admin') || path.includes(`/${adminSegment}`);
+  const isAdminContext = authScope === 'admin' || isAdminPath;
   let token = null;
 
   if (req.cookies) {
-    if (authScope === 'admin' || isAdminPath) {
-      token = req.cookies[ADMIN_ACCESS_COOKIE] || req.cookies.token;
+    if (isAdminContext) {
+      // Admin context ONLY reads admin cookie (never customer cookie)
+      token = req.cookies[ADMIN_ACCESS_COOKIE] || null;
     } else {
-      token = req.cookies[CUSTOMER_ACCESS_COOKIE] || req.cookies[ADMIN_ACCESS_COOKIE] || req.cookies.token;
+      // Storefront / customer context ONLY reads customer cookie (NEVER admin cookie)
+      token = req.cookies[CUSTOMER_ACCESS_COOKIE] || null;
     }
   }
 

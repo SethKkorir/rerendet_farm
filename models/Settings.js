@@ -192,7 +192,7 @@ const settingsSchema = new mongoose.Schema({
   // WhatsApp Support Widget
   whatsappSupport: {
     enabled: { type: Boolean, default: true },
-    phoneNumber: { type: String, default: '' },
+    phoneNumber: { type: String, default: '254705684894' },
     message: { type: String, default: 'Hello! I have a question about Rerendet Coffee.' }
   },
 

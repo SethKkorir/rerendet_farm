@@ -1,1925 +1,2112 @@
-import React, { useContext, useState, useEffect, useMemo, useRef } from 'react';
+import React, { useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { AppContext } from '../../context/AppContext';
 import {
-  FaLock, FaCreditCard, FaMoneyBillWave, FaPhone, FaMobileAlt,
-  FaTruck, FaUser, FaInfoCircle, FaShieldAlt,
-  FaArrowRight, FaArrowLeft, FaMapMarkerAlt, FaEnvelope, FaExclamationCircle, FaPercent, FaSync, FaGlobe, FaCheckCircle,
-  FaSearch, FaChevronDown, FaCheck, FaTimes, FaWhatsapp, FaCopy, FaClock
+  FaLock,
+  FaCheck,
+  FaExclamationTriangle,
+  FaRedo,
+  FaShoppingBag
 } from 'react-icons/fa';
-import PaymentProcessingModal from '../PaymentProcessingModal/PaymentProcessingModal';
 import BrandLoader from '../UI/BrandLoader';
+import RefundPolicyModal from './RefundPolicyModal';
 import './Checkout.css';
 import { KENYA_LOCATIONS } from '../../utils/kenyaLocations';
-import { COUNTRY_LIST, COUNTRY_OBJECTS, fetchGlobalCountries, getCountryDetails, getDialCode, getFlag } from '../../utils/countryList';
 import { isProductOutOfStock } from '../../utils/stockValidator';
+import { getFunnelSessionId, trackFunnelEvent } from '../../utils/funnelTracker';
+import {
+  updateCheckoutDetails,
+  saveCheckoutDraft,
+  getCheckoutDraft,
+  createOrder,
+  payOrder,
+  claimOrderPayment,
+  getOrderStatus
+} from '../../api/api';
 
 const KENYAN_COUNTIES = Object.keys(KENYA_LOCATIONS).sort();
+const LOCAL_DRAFT_STORAGE_KEY = 'rf_checkout_draft_v1';
+const SESSION_PAY_STATE_KEY = 'rf_checkout_payment_state_v1';
+
+const generateIdempotencyKey = (prefix = 'pay') => (
+  globalThis.crypto?.randomUUID
+    ? globalThis.crypto.randomUUID()
+    : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`
+);
+
+export const getOrCreateClickPayKey = (storage, orderId, forceNewClick = false) => {
+  const keyName = `${SESSION_PAY_STATE_KEY}:${orderId}`;
+  try {
+    if (!forceNewClick && storage) {
+      const existingRaw = storage.getItem(keyName);
+      if (existingRaw) {
+        const parsed = JSON.parse(existingRaw);
+        if (parsed?.idempotencyKey && parsed?.orderId === orderId) {
+          return parsed.idempotencyKey;
+        }
+      }
+    }
+    const freshKey = generateIdempotencyKey('pay');
+    if (storage) {
+      storage.setItem(keyName, JSON.stringify({
+        orderId,
+        idempotencyKey: freshKey,
+        createdAt: Date.now()
+      }));
+    }
+    return freshKey;
+  } catch {
+    return generateIdempotencyKey('pay');
+  }
+};
+
+const normalizePhoneInput = (raw = '') => {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '+254 ';
+  if (digits.startsWith('2540')) return `+254 ${digits.slice(4, 13)}`;
+  if (digits.startsWith('254')) return `+254 ${digits.slice(3, 12)}`;
+  if (digits.startsWith('0')) return `+254 ${digits.slice(1, 10)}`;
+  if (digits.startsWith('7') || digits.startsWith('1')) return `+254 ${digits.slice(0, 9)}`;
+  return `+${digits.slice(0, 12)}`;
+};
+
+const isValidKenyanMobile = (value = '') => {
+  const cleaned = String(value || '').replace(/\D/g, '');
+  if (cleaned.startsWith('2540')) return /^254[17]\d{8}$/.test(`254${cleaned.slice(4)}`);
+  if (cleaned.startsWith('0')) return /^254[17]\d{8}$/.test(`254${cleaned.slice(1)}`);
+  if (cleaned.startsWith('7') || cleaned.startsWith('1')) return /^254[17]\d{8}$/.test(`254${cleaned}`);
+  return /^254[17]\d{8}$/.test(cleaned);
+};
+
+const toCanonicalPhone = (value = '') => {
+  let cleaned = String(value || '').replace(/\D/g, '');
+  if (cleaned.startsWith('2540')) cleaned = `254${cleaned.slice(4)}`;
+  else if (cleaned.startsWith('0')) cleaned = `254${cleaned.slice(1)}`;
+  else if (cleaned.startsWith('7') || cleaned.startsWith('1')) cleaned = `254${cleaned}`;
+  return cleaned;
+};
 
 function Checkout() {
   const {
     user,
     cart = [],
-    showNotification,
     clearCart,
-    token,
+    showNotification,
     authLoading,
-    isAuthenticated,
-    isCustomer,
-    isAdmin,
-    publicSettings,
-    logAbandonedCheckout,
-    logout
+    publicSettings
   } = useContext(AppContext);
 
   const navigate = useNavigate();
 
-  // Step 1: SHIPPING | Step 2: PAYMENT | Step 3: REVIEW & CONFIRMATION
-  const [currentStep, setCurrentStep] = useState(1);
-  const [useSameAddress, setUseSameAddress] = useState(true);
-
-  // Saved card detection (only if customer actually has card on file)
-  const savedCard = useMemo(() => {
-    const cardData = user?.wallet?.card || user?.card;
-    if (!cardData) return null;
-    const last4 = cardData.last4 || (cardData.numberMasked ? cardData.numberMasked.replace(/\s+/g, '').slice(-4) : null);
-    if (!last4) return null;
-    return {
-      brand: cardData.brand || 'Visa',
-      last4,
-      holderName: cardData.holderName || (user?.firstName ? `${user.firstName} ${user.lastName || ''}`.trim() : ''),
-      expiryDate: cardData.expiryDate || ''
-    };
-  }, [user]);
-
-  const hasSavedCard = Boolean(savedCard);
-  const [selectedCardType, setSelectedCardType] = useState(() => (hasSavedCard ? 'saved' : 'new'));
-
-  useEffect(() => {
-    if (hasSavedCard) {
-      setSelectedCardType('saved');
-    } else {
-      setSelectedCardType('new');
-    }
-  }, [hasSavedCard]);
-
-  const [shippingInfo, setShippingInfo] = useState({
-    firstName: user?.shippingInfo?.firstName || user?.firstName || '',
-    lastName: user?.shippingInfo?.lastName || user?.lastName || '',
-    email: user?.email || '',
-    phone: user?.shippingInfo?.phone || user?.phone || '+254 ',
-    address: user?.shippingInfo?.address || '',
-    landmark: user?.shippingInfo?.landmark || '',
-    county: user?.shippingInfo?.county || '',
-    town: user?.shippingInfo?.town || '',
-    city: user?.shippingInfo?.city || '',
-    country: user?.shippingInfo?.country || 'Kenya',
-    postalCode: user?.shippingInfo?.zip || ''
-  });
-
-  const [applyStoreCredit, setApplyStoreCredit] = useState(false);
-  const [deliveryEstimate, setDeliveryEstimate] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState('mpesa'); // M-Pesa STK Push (Till) default, Paybill & COD available
-  const [createdPaybillOrder, setCreatedPaybillOrder] = useState(null);
-  const [copiedField, setCopiedField] = useState(null);
-  const [showReportForm, setShowReportForm] = useState(false);
-  const [reportMpesaCode, setReportMpesaCode] = useState('');
-  const [reportNotes, setReportNotes] = useState('');
-  const [submittingReport, setSubmittingReport] = useState(false);
-  const [reportSubmitted, setReportSubmitted] = useState(false);
-  const cartBackupRef = useRef([]);
-
-  const handleCancelPaybillReservation = () => {
-    // Restore cart if it was cleared
-    if (cart.length === 0 && (cartBackupRef.current?.length > 0 || createdPaybillOrder?.items?.length > 0)) {
-      const itemsToRestore = cartBackupRef.current?.length > 0 ? cartBackupRef.current : (createdPaybillOrder?.items || []);
-      itemsToRestore.forEach(item => {
-        addToCart(item, item.quantity || 1, item.size || 'Standard');
-      });
-    }
-    setCreatedPaybillOrder(null);
-    setCurrentStep(2);
-    showNotification?.('Payment method can be changed below.', 'info');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handlePayViaStkFromPaybill = () => {
-    if (!createdPaybillOrder) return;
-    setCreatedOrderId(createdPaybillOrder._id || createdPaybillOrder.id);
-    setCreatedOrderNumber(createdPaybillOrder.orderNumber);
-    setShowPaymentModal(true);
-  };
-
-  const handleReportPayment = async (e) => {
-    e?.preventDefault();
-    if (!createdPaybillOrder) return;
-    const cleanCode = (reportMpesaCode || '').trim();
-    if (!cleanCode) {
-      showNotification?.('Please enter your M-Pesa Confirmation Code (e.g. QKH7123456)', 'error');
-      return;
-    }
-    setSubmittingReport(true);
+  // Initialize form from localStorage draft (phone, name, county, town, address only) or logged-in user
+  const [form, setForm] = useState(() => {
+    let saved = {};
     try {
-      const orderId = createdPaybillOrder._id || createdPaybillOrder.orderNumber;
-      const res = await fetch(`/api/orders/${orderId}/report-payment`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest'
-        },
-        body: JSON.stringify({
-          mpesaCode: reportMpesaCode,
-          customerPhone: shippingInfo.phone,
-          notes: reportNotes
-        })
-      });
-      const data = await res.json();
-      if (data.success) {
-        setReportSubmitted(true);
-        clearCart();
-        showNotification?.(data.message || 'Payment reported successfully! Awaiting verification.', 'success');
-      } else {
-        showNotification?.(data.message || 'Failed to submit payment report', 'error');
-      }
-    } catch {
-      showNotification?.('Network error submitting payment report', 'error');
-    } finally {
-      setSubmittingReport(false);
-    }
-  };
+      const raw = localStorage.getItem(LOCAL_DRAFT_STORAGE_KEY);
+      if (raw) saved = JSON.parse(raw) || {};
+    } catch { }
 
-  const copyText = (text, field) => {
-    if (navigator?.clipboard) {
-      navigator.clipboard.writeText(text);
-      setCopiedField(field);
-      setTimeout(() => setCopiedField(null), 2000);
-    }
-  };
+    const defaultName = saved.name ||
+      (user ? `${user.firstName || ''} ${user.lastName || ''}`.trim() : '');
+    const defaultPhone = saved.phone ||
+      user?.wallet?.mpesaPhone ||
+      user?.phone ||
+      '+254 ';
 
-  const selectedAddressIdState = useState(() => {
-    if (user?.addresses && user.addresses.length > 0) {
-      const def = user.addresses.find(a => a.isDefault);
-      return def ? def._id : user.addresses[0]._id;
-    }
-    return null;
+    return {
+      phone: normalizePhoneInput(defaultPhone),
+      name: defaultName || '',
+      county: saved.county || user?.shippingInfo?.county || '',
+      town: saved.town || user?.shippingInfo?.town || '',
+      address: saved.address || user?.shippingInfo?.address || '',
+      email: saved.email || user?.email || ''
+    };
   });
-  const [selectedAddressId, setSelectedAddressId] = selectedAddressIdState;
 
-  const handleSelectSavedAddress = (addr) => {
-    if (!addr) return;
-    setSelectedAddressId(addr._id);
-    const names = (addr.recipientName || `${user?.firstName || ''} ${user?.lastName || ''}`).trim().split(' ');
-    const fName = names[0] || user?.firstName || '';
-    const lName = names.slice(1).join(' ') || user?.lastName || '';
-    setShippingInfo(prev => ({
-      ...prev,
-      firstName: fName,
-      lastName: lName,
-      phone: addr.phone || user?.phone || '+254 ',
-      country: addr.country || 'Kenya',
-      county: addr.county || '',
-      town: addr.town || '',
-      city: addr.city || '',
-      address: addr.address || '',
-      landmark: addr.landmark || '',
-      postalCode: addr.zip || ''
-    }));
-  };
+  const [touched, setTouched] = useState({});
 
-  // Keep payment method within allowed options
-  useEffect(() => {
-    const isCodActive = publicSettings?.payment?.paymentMethods?.cashOnDelivery === true;
-    if (paymentMethod === 'cod' && !isCodActive) {
-      setPaymentMethod('paybill');
-    }
-  }, [publicSettings?.payment?.paymentMethods?.cashOnDelivery, paymentMethod]);
+  // Promo code state (collapsed behind "Have a promo code?")
+  const [showPromoInput, setShowPromoInput] = useState(false);
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [appliedPromoCode, setAppliedPromoCode] = useState('');
+  const [promoFeedback, setPromoFeedback] = useState(null);
 
-  const [loading, setLoading] = useState(false);
-  const [calculatingShipping, setCalculatingShipping] = useState(false);
-  const [errors, setErrors] = useState({});
-  const [mpesaPhone, setMpesaPhone] = useState(user?.wallet?.mpesaPhone || user?.phone || '');
-  const [useDifferentPhone, setUseDifferentPhone] = useState(false);
-  const [codConfirmed, setCodConfirmed] = useState(false);
-  const [showPaymentModal, setShowPaymentModal] = useState(false);
-  const [createdOrderId, setCreatedOrderId] = useState('');
-  const [createdOrderNumber, setCreatedOrderNumber] = useState('');
-  const [allCountries, setAllCountries] = useState(COUNTRY_OBJECTS);
-  const [subdivisions, setSubdivisions] = useState(KENYAN_COUNTIES);
-  const [subdivisionType, setSubdivisionType] = useState('County');
+  // Server-computed totals state
+  const localItemsTotal = useMemo(() => (
+    cart.reduce((sum, item) => sum + ((Number(item.price) || 0) * (Number(item.quantity) || 1)), 0)
+  ), [cart]);
 
-  const paybillNumber = publicSettings?.payment?.paybillNumber || import.meta.env.VITE_PAYBILL_NUMBER || '516600';
-  const paybillAccount = publicSettings?.payment?.paybillAccount || import.meta.env.VITE_PAYBILL_ACCOUNT || '934558';
-  const paybillName = publicSettings?.payment?.paybillName || 'Rerendet Farm';
-  const tillNumber = publicSettings?.payment?.tillNumber || import.meta.env.VITE_MPESA_TILL_NUMBER || '';
-  const tillName = publicSettings?.payment?.tillName || 'Rerendet Farm';
-  const whatsappNumber = publicSettings?.payment?.whatsappNumber || import.meta.env.VITE_WHATSAPP_NUMBER || '254705684984';
-  const expiryHours = publicSettings?.payment?.paybillExpiryHours || 24;
+  const [pricing, setPricing] = useState({
+    itemsTotal: localItemsTotal,
+    discount: 0,
+    deliveryFee: null,
+    total: null,
+    freeDeliveryThreshold: null,
+    priceChanged: false
+  });
+  const [calculatingTotals, setCalculatingTotals] = useState(false);
+  const [pricingIssue, setPricingIssue] = useState(null);
 
-  // Fetch updated countries from backend location API (with REST Countries v5)
-  useEffect(() => {
-    let isMounted = true;
-    fetchGlobalCountries().then(list => {
-      if (isMounted && Array.isArray(list) && list.length > 0) {
-        setAllCountries(list);
+  // Payment & order waiting state
+  // 'idle' | 'submitting' | 'connection_lost' | 'waiting' | 'phone_busy' | 'unknown' | 'review' | 'failed' | 'succeeded'
+  const [paymentState, setPaymentState] = useState('idle');
+  const [paymentMessage, setPaymentMessage] = useState('');
+  const [warningBanner, setWarningBanner] = useState(null);
+  const [canRetryPayment, setCanRetryPayment] = useState(false);
+  const [retryCountdownSec, setRetryCountdownSec] = useState(0);
+  const [pollReconnecting, setPollReconnecting] = useState(false);
+  const [businessDisplayName, setBusinessDisplayName] = useState(
+    publicSettings?.payment?.tillName || publicSettings?.payment?.paybillName || 'Rerendet Farm'
+  );
+
+  const [activeOrder, setActiveOrder] = useState(() => {
+    try {
+      const raw = sessionStorage.getItem(SESSION_PAY_STATE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      // Discard stale payment sessions older than 12 minutes so reloads never trap the user
+      if (!parsed?.orderId || (parsed.savedAt && Date.now() - Number(parsed.savedAt) > 12 * 60 * 1000)) {
+        sessionStorage.removeItem(SESSION_PAY_STATE_KEY);
+        return null;
       }
-    });
-    return () => { isMounted = false; };
+      return parsed;
+    } catch {
+      return null;
+    }
+  });
+
+  // Manual claim fallback state ("I've paid but it isn't confirmed")
+  const [paymentMethodChoice, setPaymentMethodChoice] = useState('stk'); // 'stk' | 'dtb_paybill'
+  const [dtbCode, setDtbCode] = useState('');
+  const [submittingDtbCode, setSubmittingDtbCode] = useState(false);
+  const [dtbFeedback, setDtbFeedback] = useState(null);
+  const [copiedDtbField, setCopiedDtbField] = useState(null);
+  const [showClaimForm, setShowClaimForm] = useState(false);
+  const [showPaybillInstructions, setShowPaybillInstructions] = useState(false);
+  const [copiedOrderNumber, setCopiedOrderNumber] = useState(false);
+  const [claimOrderNumber, setClaimOrderNumber] = useState('');
+  const [claimMpesaCode, setClaimMpesaCode] = useState('');
+  const [submittingClaim, setSubmittingClaim] = useState(false);
+  const [claimSubmitted, setClaimSubmitted] = useState(false);
+  const [claimFeedback, setClaimFeedback] = useState(null);
+
+  const orderIdempotencyKeyRef = useRef(null);
+  const pollTimerRef = useRef(null);
+  const retryNetworkTimeoutRef = useRef(null);
+  const countdownTimerRef = useRef(null);
+  const draftDebounceRef = useRef(null);
+  const detailsCompletedTrackedRef = useRef(false);
+
+  const refundSummary = publicSettings?.policies?.refundSummary || publicSettings?.store?.refundSummary || '';
+  const [showRefundModal, setShowRefundModal] = useState(false);
+
+  // County pricing map directly from Admin Dashboard (Settings -> countyShipping)
+  const countyPriceMap = useMemo(() => {
+    const map = {};
+    if (Array.isArray(publicSettings?.payment?.countyShipping)) {
+      publicSettings.payment.countyShipping.forEach((item) => {
+        if (item?.county && typeof item.price === 'number') {
+          map[item.county.toLowerCase()] = item.price;
+        }
+      });
+    }
+    return map;
+  }, [publicSettings?.payment?.countyShipping]);
+
+  const persistActiveOrderSession = useCallback((orderObj) => {
+    const withTimestamp = orderObj ? { ...orderObj, savedAt: orderObj.savedAt || Date.now() } : null;
+    setActiveOrder(withTimestamp);
+    try {
+      if (withTimestamp) {
+        sessionStorage.setItem(SESSION_PAY_STATE_KEY, JSON.stringify(withTimestamp));
+        setClaimOrderNumber(withTimestamp.orderNumber || '');
+      } else {
+        sessionStorage.removeItem(SESSION_PAY_STATE_KEY);
+      }
+    } catch { }
   }, []);
 
-  // Canonical country name matched against allCountries (case-insensitive & code-aware)
-  const selectedCountryName = useMemo(() => {
-    const raw = (shippingInfo.country || 'Kenya').trim();
-    const found = allCountries.find(c => {
-      const name = typeof c === 'string' ? c : c.name;
-      const code = typeof c === 'object' ? c.code : null;
-      return name.toLowerCase() === raw.toLowerCase() || (code && code.toLowerCase() === raw.toLowerCase());
-    });
-    if (found) {
-      return typeof found === 'string' ? found : found.name;
-    }
-    return raw || 'Kenya';
-  }, [shippingInfo.country, allCountries]);
-
-  // Keep shippingInfo.country strictly synchronized with canonical country name
+  // Countdown timer for PHONE_BUSY or safe retry window
   useEffect(() => {
-    if (selectedCountryName && shippingInfo.country !== selectedCountryName) {
-      setShippingInfo(prev => ({ ...prev, country: selectedCountryName }));
-    }
-  }, [selectedCountryName, shippingInfo.country]);
-
-  // Searchable Country Combobox (Dropdown shows ALL countries with live inline search)
-  const [isCountryDropdownOpen, setIsCountryDropdownOpen] = useState(false);
-  const [countrySearchText, setCountrySearchText] = useState('');
-  const [isSearchingCountry, setIsSearchingCountry] = useState(false);
-  const countryDropdownRef = useRef(null);
-  const countryInputRef = useRef(null);
-
-  const selectedCountryObj = useMemo(() => {
-    return allCountries.find(c => {
-      const name = typeof c === 'string' ? c : c.name;
-      return name.toLowerCase() === selectedCountryName.toLowerCase();
-    }) || { name: selectedCountryName, flag: getFlag(selectedCountryName), dialCode: getDialCode(selectedCountryName) };
-  }, [allCountries, selectedCountryName]);
-
-  const handleOpenCountryDropdown = () => {
-    setIsCountryDropdownOpen(true);
-    setIsSearchingCountry(true);
-    setCountrySearchText('');
-  };
-
-  const handleCloseCountryDropdown = () => {
-    setIsCountryDropdownOpen(false);
-    setIsSearchingCountry(false);
-    setCountrySearchText('');
-  };
-
-  // Close dropdown on click outside & reset unselected input text
-  useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (countryDropdownRef.current && !countryDropdownRef.current.contains(e.target)) {
-        handleCloseCountryDropdown();
-      }
-    };
-    if (isCountryDropdownOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-      document.addEventListener('touchstart', handleClickOutside);
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('touchstart', handleClickOutside);
-    };
-  }, [isCountryDropdownOpen]);
-
-  // Filter countries: when countrySearchText is empty, show ALL countries!
-  const filteredCountries = useMemo(() => {
-    if (!countrySearchText.trim()) return allCountries;
-    const q = countrySearchText.toLowerCase().trim();
-    return allCountries.filter(c => {
-      const name = (typeof c === 'string' ? c : c.name || '').toLowerCase();
-      const code = (typeof c === 'object' ? c.code || '' : '').toLowerCase();
-      const dial = (typeof c === 'object' ? c.dialCode || '' : '').toLowerCase();
-      return name.includes(q) || code.includes(q) || dial.includes(q);
-    });
-  }, [allCountries, countrySearchText]);
-
-  const handleSelectCountry = (countryName) => {
-    handleInputChange('country', countryName);
-    handleCloseCountryDropdown();
-  };
-
-  // Searchable County Combobox state (Dropdown shows ALL 47 counties with live search)
-  const [isCountyDropdownOpen, setIsCountyDropdownOpen] = useState(false);
-  const [countySearchText, setCountySearchText] = useState('');
-  const [isSearchingCounty, setIsSearchingCounty] = useState(false);
-  const countyDropdownRef = useRef(null);
-  const countyInputRef = useRef(null);
-
-  const handleOpenCountyDropdown = () => {
-    setIsCountyDropdownOpen(true);
-    setIsSearchingCounty(true);
-    setCountySearchText('');
-  };
-
-  const handleCloseCountyDropdown = () => {
-    setIsCountyDropdownOpen(false);
-    setIsSearchingCounty(false);
-    setCountySearchText('');
-  };
-
-  // Close county dropdown on click outside
-  useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (countyDropdownRef.current && !countyDropdownRef.current.contains(e.target)) {
-        handleCloseCountyDropdown();
-      }
-    };
-    if (isCountyDropdownOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-      document.addEventListener('touchstart', handleClickOutside);
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('touchstart', handleClickOutside);
-    };
-  }, [isCountyDropdownOpen]);
-
-  // List of available counties/subdivisions for current country
-  const currentCountyList = useMemo(() => {
-    const isKenya = (shippingInfo.country || 'Kenya').toLowerCase() === 'kenya';
-    return isKenya ? KENYAN_COUNTIES : subdivisions;
-  }, [shippingInfo.country, subdivisions]);
-
-  // Filtered counties based on user search
-  const filteredCounties = useMemo(() => {
-    if (!countySearchText.trim()) return currentCountyList;
-    const q = countySearchText.toLowerCase().trim();
-    return currentCountyList.filter(c => c.toLowerCase().includes(q));
-  }, [currentCountyList, countySearchText]);
-
-  const handleSelectCounty = (countyName) => {
-    handleInputChange('county', countyName);
-    handleCloseCountyDropdown();
-  };
-
-  // Sync subdivisions (counties/states/provinces) when country changes
-  useEffect(() => {
-    const countryName = shippingInfo.country || 'Kenya';
-    if (countryName.toLowerCase() === 'kenya') {
-      setSubdivisions(KENYAN_COUNTIES);
-      setSubdivisionType('County');
-    } else {
-      const match = allCountries.find(c => {
-        const name = typeof c === 'string' ? c : c.name;
-        return name.toLowerCase() === countryName.toLowerCase();
-      });
-      const countryCode = typeof match === 'object' ? match?.code : null;
-
-      if (countryCode) {
-        fetch(`/api/locations/subdivisions/${countryCode}`)
-          .then(res => res.json())
-          .then(data => {
-            if (data.success && data.hasSubdivisions) {
-              setSubdivisions(data.divisions || []);
-              setSubdivisionType(data.type || 'State / Province / County');
-            } else {
-              setSubdivisions([]);
-              setSubdivisionType('State / Province / County');
-            }
-          })
-          .catch(() => {
-            setSubdivisions([]);
-            setSubdivisionType('State / Province / County');
-          });
-      } else {
-        setSubdivisions([]);
-        setSubdivisionType('State / Province / County');
-      }
-    }
-  }, [shippingInfo.country, allCountries]);
-
-  const [cardInfo, setCardInfo] = useState({
-    number: '',
-    expiry: '',
-    cvv: '',
-    name: user?.firstName && user?.lastName ? `${user.firstName} ${user.lastName}` : ''
-  });
-
-  const [couponCode, setCouponCode] = useState('');
-  const [couponData, setCouponData] = useState(null);
-  const [validatingCoupon, setValidatingCoupon] = useState(false);
-  const [isSubscription, setIsSubscription] = useState(false);
-  const [subscriptionFrequency, setSubscriptionFrequency] = useState('monthly');
-  const [isPhoneFocused, setIsPhoneFocused] = useState(false);
-
-  const subtotal = useMemo(() => {
-    return cart.reduce((total, item) => total + (item.price * item.quantity), 0);
-  }, [cart]);
-
-  const discount = useMemo(() => {
-    let totalDiscount = 0;
-    if (couponData) {
-      if (couponData.discountType === 'percentage') {
-        totalDiscount += subtotal * (couponData.discountAmount / 100);
-      } else {
-        totalDiscount += couponData.discountAmount;
-      }
-    }
-    if (isSubscription) {
-      totalDiscount += subtotal * 0.05;
-    }
-    return Math.round(totalDiscount);
-  }, [subtotal, couponData, isSubscription]);
-
-  const [shippingCost, setShippingCost] = useState(0);
-  const storeCreditAvailable = user?.storeCreditBalance || 0;
-  const appliedStoreCredit = applyStoreCredit ? Math.min(storeCreditAvailable, subtotal - discount + shippingCost) : 0;
-  const total = Math.max(0, subtotal - discount + shippingCost - appliedStoreCredit);
-
-  // Derived values for order summary display (handles both active cart and post-checkout createdPaybillOrder)
-  const summaryItems = createdPaybillOrder?.items && createdPaybillOrder.items.length > 0
-    ? createdPaybillOrder.items
-    : cart;
-
-  const displaySubtotal = createdPaybillOrder
-    ? (createdPaybillOrder.subtotal ?? (createdPaybillOrder.items?.reduce((sum, i) => sum + (Number(i.price || 0) * Number(i.quantity || 1)), 0) || 0))
-    : subtotal;
-
-  const displayShipping = createdPaybillOrder
-    ? (createdPaybillOrder.shippingCost ?? 0)
-    : shippingCost;
-
-  const displayDiscount = createdPaybillOrder
-    ? (createdPaybillOrder.discount ?? 0)
-    : discount;
-
-  const displayStoreCredit = createdPaybillOrder
-    ? (createdPaybillOrder.storeCreditApplied ?? createdPaybillOrder.appliedStoreCredit ?? 0)
-    : appliedStoreCredit;
-
-  const displayTotal = createdPaybillOrder
-    ? (createdPaybillOrder.totalAmount ?? createdPaybillOrder.total ?? total)
-    : total;
-
-  // Per-checkout idempotency key to prevent duplicate charges
-  const idempotencyKeyRef = useRef(null);
-  if (!idempotencyKeyRef.current) {
-    idempotencyKeyRef.current = `IDEM_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-  }
-
-  // Allow authenticated users to proceed with checkout
-  useEffect(() => {
-    if (!authLoading && !user) {
-      showNotification('Please log in to proceed with checkout', 'info');
-      sessionStorage.setItem('authRedirect', '/checkout');
-      navigate('/login?redirect=checkout');
-    }
-  }, [authLoading, user, navigate, showNotification]);
-
-  // Sync user profile shipping details ONLY for customers
-  useEffect(() => {
-    if (isCustomer && user) {
-      if (user.addresses && user.addresses.length > 0) {
-        const def = user.addresses.find(a => a.isDefault) || user.addresses[0];
-        if (def && !selectedAddressId) {
-          handleSelectSavedAddress(def);
+    if (retryCountdownSec <= 0) return undefined;
+    countdownTimerRef.current = setInterval(() => {
+      setRetryCountdownSec((prev) => {
+        if (prev <= 1) {
+          clearInterval(countdownTimerRef.current);
+          setCanRetryPayment(true);
+          return 0;
         }
-      } else {
-        setShippingInfo(prev => ({
-          ...prev,
-          firstName: prev.firstName || user.shippingInfo?.firstName || user.firstName || '',
-          lastName: prev.lastName || user.shippingInfo?.lastName || user.lastName || '',
-          email: prev.email || user.email || '',
-          phone: prev.phone || user.shippingInfo?.phone || user.phone || '+254 ',
-          address: prev.address || user.shippingInfo?.address || '',
-          landmark: prev.landmark || user.shippingInfo?.landmark || '',
-          city: prev.city || user.shippingInfo?.city || '',
-          county: prev.county || user.shippingInfo?.county || '',
-          town: prev.town || user.shippingInfo?.town || '',
-          postalCode: prev.postalCode || user.shippingInfo?.zip || '',
-        }));
-      }
-      if (user.wallet?.mpesaPhone) {
-        setMpesaPhone(user.wallet.mpesaPhone);
-      }
-    }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(countdownTimerRef.current);
+  }, [retryCountdownSec]);
+
+  // Fire checkout_started on mount
+  useEffect(() => {
+    trackFunnelEvent('checkout_started');
+    return () => {
+      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      if (retryNetworkTimeoutRef.current) clearTimeout(retryNetworkTimeoutRef.current);
+      if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
+      if (draftDebounceRef.current) clearTimeout(draftDebounceRef.current);
+    };
+  }, []);
+
+  // Pre-fill from logged-in user if fields are still empty when user loads
+  useEffect(() => {
+    if (!user) return;
+    setForm((prev) => ({
+      ...prev,
+      phone: (!prev.phone || prev.phone.trim() === '+254') && (user.wallet?.mpesaPhone || user.phone)
+        ? normalizePhoneInput(user.wallet?.mpesaPhone || user.phone)
+        : prev.phone,
+      name: prev.name || `${user.firstName || ''} ${user.lastName || ''}`.trim(),
+      county: prev.county || user.shippingInfo?.county || '',
+      town: prev.town || user.shippingInfo?.town || '',
+      address: prev.address || user.shippingInfo?.address || '',
+      email: prev.email || user.email || ''
+    }));
   }, [user]);
 
-  // Calculate shipping when country or county changes
+  // Restore server-side CheckoutDraft if localStorage had nothing
   useEffect(() => {
-    if (shippingInfo.country) {
-      if (shippingInfo.country.toLowerCase() === 'kenya') {
-        if (shippingInfo.county) {
-          calculateShipping();
-        } else {
-          setShippingCost(0);
-          setDeliveryEstimate('');
-        }
-      } else {
-        calculateShipping();
-      }
-    }
-  }, [shippingInfo.country, shippingInfo.county]);
+    let active = true;
+    getCheckoutDraft()
+      .then((res) => {
+        if (!active || !res?.data?.data) return;
+        const serverDraft = res.data.data;
+        setForm((prev) => ({
+          ...prev,
+          phone: (!prev.phone || prev.phone.trim() === '+254') && serverDraft.phone
+            ? normalizePhoneInput(serverDraft.phone)
+            : prev.phone,
+          name: prev.name || serverDraft.name || '',
+          email: prev.email || serverDraft.email || '',
+          county: prev.county || serverDraft.county || '',
+          town: prev.town || serverDraft.town || '',
+          address: prev.address || serverDraft.address || ''
+        }));
+      })
+      .catch(() => { });
+    return () => { active = false; };
+  }, []);
 
-  const calculateShipping = async () => {
-    const isKenya = (shippingInfo.country || 'Kenya').toLowerCase() === 'kenya';
-    if (isKenya && !shippingInfo.county) {
-      setShippingCost(0);
-      return;
-    }
-    setCalculatingShipping(true);
+  // Persist phone, name, email, county, town, address in localStorage
+  useEffect(() => {
     try {
-      const response = await fetch('/api/orders/shipping-cost', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          country: shippingInfo.country || 'Kenya',
-          county: shippingInfo.county || ''
+      localStorage.setItem(
+        LOCAL_DRAFT_STORAGE_KEY,
+        JSON.stringify({
+          phone: form.phone,
+          name: form.name,
+          email: form.email,
+          county: form.county,
+          town: form.town,
+          address: form.address
         })
-      });
-      if (response.ok) {
-        const result = await response.json();
-        if (result.success) {
-          setShippingCost(result.data.shippingCost);
-          setDeliveryEstimate(result.data.estimatedDays || result.data.estimate || '');
-        }
-      }
-    } catch (error) {
-      console.error('Shipping calculation error:', error);
-      if (isKenya) {
-        setShippingCost(shippingInfo.county === 'Nairobi' ? 200 : 350);
-      } else {
-        setShippingCost(2500);
-        setDeliveryEstimate('5–7 business days (DHL Express)');
-      }
-    } finally {
-      setCalculatingShipping(false);
+      );
+    } catch { }
+  }, [form.phone, form.name, form.email, form.county, form.town, form.address]);
+
+  // Available towns for the selected county
+  const availableTowns = useMemo(() => {
+    if (!form.county) return [];
+    return KENYA_LOCATIONS[form.county] || [`${form.county} Town`];
+  }, [form.county]);
+
+  // Inline field validation
+  const fieldErrors = useMemo(() => {
+    const errs = {};
+    if (!isValidKenyanMobile(form.phone)) {
+      errs.phone = 'Enter a valid Safaricom M-Pesa number (e.g. +254 712 345 678).';
     }
-  };
-
-  const handleInputChange = (field, value) => {
-    setShippingInfo(prev => {
-      const newData = { ...prev, [field]: value };
-      if (field === 'country') {
-        newData.county = '';
-        newData.town = '';
-        newData.city = '';
-        // Automatically set phone dialing prefix when country changes
-        const dial = getDialCode(value);
-        if (!prev.phone || /^\+\d{1,4}\s*$/.test(prev.phone.trim()) || prev.phone.trim() === '+254' || prev.phone.trim() === '+254 ') {
-          newData.phone = `${dial} `;
-        }
-      } else if (field === 'county') {
-        newData.town = '';
-      }
-      return newData;
-    });
-    if (errors[field]) setErrors(prev => ({ ...prev, [field]: '' }));
-  };
-
-  const handleCardInputChange = (field, value) => {
-    if (field === 'number') {
-      value = value.replace(/\s?/g, '').replace(/(\d{4})/g, '$1 ').trim();
-    } else if (field === 'expiry') {
-      value = value.replace(/\//g, '');
-      if (value.length > 2) {
-        value = value.slice(0, 2) + ' / ' + value.slice(2, 4);
-      }
-    } else if (field === 'cvv') {
-      value = value.replace(/[^0-9]/g, '').slice(0, 4);
+    if (!form.name || form.name.trim().length < 2) {
+      errs.name = 'Enter your full name.';
     }
-    setCardInfo(prev => ({ ...prev, [field]: value }));
-    const errorKey = field === 'number' ? 'cardNo' : field === 'expiry' ? 'cardExp' : field === 'cvv' ? 'cardCvv' : 'cardName';
-    if (errors[errorKey]) setErrors(prev => ({ ...prev, [errorKey]: '' }));
-  };
+    if (!form.county) {
+      errs.county = 'Choose your delivery county.';
+    }
+    if (!form.town) {
+      errs.town = 'Choose your area or town.';
+    }
+    if (!form.address || form.address.trim().length < 3) {
+      errs.address = 'Enter your building, floor, or landmark.';
+    }
+    if (!form.email || !form.email.trim()) {
+      errs.email = 'Enter your email address to receive your receipt and tracking link.';
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
+      errs.email = 'Enter a valid email address (e.g. name@example.com).';
+    }
+    return errs;
+  }, [form]);
 
-  const getCardBrandBadge = (num) => {
-    const clean = (num || '').replace(/\s+/g, '');
-    if (!clean) return <FaCreditCard className="badge-brand-icon" />;
-    if (/^4/.test(clean)) return <span className="badge-brand visa">VISA</span>;
-    if (/^5[1-5]/.test(clean)) return <span className="badge-brand mc">Mastercard</span>;
-    if (/^3[47]/.test(clean)) return <span className="badge-brand amex">AMEX</span>;
-    return <span className="badge-brand generic">CARD</span>;
-  };
+  const isFormValid = Object.keys(fieldErrors).length === 0 && cart.length > 0 && !pricingIssue;
 
-  const logFailure = async (reason) => {
-    logAbandonedCheckout({
-      items: cart.map(item => ({
-        product: item.productId || item._id,
-        name: item.name,
-        price: item.price,
-        quantity: item.quantity,
-        size: item.size
-      })),
-      totalAmount: total,
-      paymentMethod,
-      failureReason: reason,
-      shippingAddress: shippingInfo
-    });
-  };
+  useEffect(() => {
+    if (isFormValid && !detailsCompletedTrackedRef.current) {
+      detailsCompletedTrackedRef.current = true;
+      trackFunnelEvent('details_completed');
+    }
+  }, [isFormValid]);
 
-  const handleValidateCoupon = async () => {
-    if (!couponCode.trim()) return;
-    setValidatingCoupon(true);
+  const triggerSaveDraft = useCallback((nextForm = form) => {
+    if (!isValidKenyanMobile(nextForm.phone)) return;
+    if (draftDebounceRef.current) clearTimeout(draftDebounceRef.current);
+    draftDebounceRef.current = setTimeout(() => {
+      saveCheckoutDraft({
+        phone: toCanonicalPhone(nextForm.phone),
+        name: nextForm.name.trim(),
+        email: nextForm.email ? nextForm.email.trim() : undefined,
+        county: nextForm.county,
+        town: nextForm.town,
+        address: nextForm.address.trim(),
+        contactConsent: false
+      }).catch(() => { });
+    }, 350);
+  }, [form]);
+
+  const refreshServerTotals = useCallback(async (overridePromo = appliedPromoCode) => {
+    if (!cart || cart.length === 0) return;
+    setCalculatingTotals(true);
+    setPricingIssue(null);
+
     try {
-      const response = await fetch('/api/orders/validate-coupon', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ code: couponCode, subtotal })
+      const res = await updateCheckoutDetails({
+        phone: isValidKenyanMobile(form.phone) ? toCanonicalPhone(form.phone) : '',
+        name: form.name,
+        county: form.county,
+        town: form.town,
+        address: form.address,
+        email: form.email,
+        promoCode: overridePromo,
+        clientDisplayedTotal: pricing.total ?? localItemsTotal,
+        items: cart.map((item) => ({
+          productId: item.productId || item._id || item.id,
+          qty: Number(item.quantity) || 1,
+          size: item.size,
+          grind: item.grind,
+          unitPrice: Number(item.price) || 0
+        }))
       });
-      const result = await response.json();
-      if (result.success) {
-        setCouponData(result.data);
-        showNotification('Coupon applied successfully!', 'success');
-      } else {
-        setCouponData(null);
-        showNotification(result.message || 'Invalid coupon code', 'error');
+
+      const data = res?.data || {};
+      setPricing({
+        itemsTotal: data.itemsTotal ?? localItemsTotal,
+        discount: data.discount ?? 0,
+        deliveryFee: data.deliveryFee ?? null,
+        total: data.total ?? null,
+        freeDeliveryThreshold: data.freeDeliveryThreshold ?? null,
+        priceChanged: Boolean(data.priceChanged)
+      });
+
+      if (overridePromo) {
+        setPromoFeedback({
+          valid: Boolean(data.promoCode),
+          message: data.promoMessage || (data.promoCode ? `Promo ${data.promoCode} applied.` : 'Promo code is invalid.')
+        });
       }
     } catch (err) {
-      showNotification('Failed to validate coupon', 'error');
+      const resp = err?.response?.data;
+      setPricingIssue({
+        code: resp?.code || 'PRICING_ERROR',
+        message: resp?.message || 'Unable to verify cart pricing right now.',
+        details: resp?.details || {}
+      });
     } finally {
-      setValidatingCoupon(false);
+      setCalculatingTotals(false);
     }
-  };
+  }, [cart, form.county, form.town, form.phone, form.name, form.address, form.email, appliedPromoCode, localItemsTotal, pricing.total]);
 
-  // Validate step 1 (Shipping Protocol)
-  const validateShipping = () => {
-    const newErrors = {};
-    if (!shippingInfo.firstName?.trim()) newErrors.firstName = 'First name is required';
-    if (!shippingInfo.lastName?.trim()) newErrors.lastName = 'Last name is required';
-    if (!shippingInfo.email?.trim()) newErrors.email = 'Email address is required';
-    if (!shippingInfo.address?.trim()) newErrors.address = 'Street/Building address is required';
-    if (!shippingInfo.phone?.trim() || shippingInfo.phone.replace(/[\s\+\-]/g, '').length < 6) {
-      newErrors.phone = 'Valid phone number is required';
+  useEffect(() => {
+    refreshServerTotals(appliedPromoCode);
+  }, [cart, form.county, form.town, appliedPromoCode]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  // Apply server status payload to UI state (Never turns poll errors into "failed")
+  const applyOrderStatusPayload = useCallback((data, orderObj) => {
+    setPollReconnecting(false);
+    if (data.businessDisplayName) {
+      setBusinessDisplayName(data.businessDisplayName);
+    }
+    if (data.manualClaimSubmitted) {
+      setClaimSubmitted(true);
     }
 
-    const isKenya = (shippingInfo.country || 'Kenya').toLowerCase() === 'kenya';
-    if (isKenya) {
-      if (!shippingInfo.county) newErrors.county = 'Please select a county';
-      if (!shippingInfo.town) newErrors.town = 'Please select an area/town';
-      if (!shippingInfo.landmark?.trim()) newErrors.landmark = 'Nearest landmark is required';
-    } else {
-      if (!shippingInfo.city?.trim()) newErrors.city = 'Please specify your city/town';
-      if (subdivisions.length > 0 && !shippingInfo.county?.trim()) {
-        newErrors.county = `Please select your ${subdivisionType.toLowerCase()}`;
+    const orderStat = String(data.status || data.orderStatus || '').toLowerCase();
+    const payStat = String(data.paymentStatus || '').toLowerCase();
+    const attemptStat = String(data.attemptStatus || data.status || '').toUpperCase();
+    const uiState = String(data.uiState || '').toLowerCase();
+
+    if (orderStat === 'paid' || payStat === 'paid' || attemptStat === 'SUCCESS' || uiState === 'succeeded') {
+      stopPolling();
+      setPaymentState('succeeded');
+      setPaymentMessage('Payment confirmed! Redirecting to your confirmation...');
+      try {
+        localStorage.removeItem(LOCAL_DRAFT_STORAGE_KEY);
+        sessionStorage.removeItem(SESSION_PAY_STATE_KEY);
+      } catch { }
+      clearCart();
+      const targetId = orderObj?.orderNumber || orderObj?.orderId || data?.orderNumber || data?.orderId;
+      const targetUrl = orderObj?.accessToken
+        ? `/track-order/${targetId}?token=${encodeURIComponent(orderObj.accessToken)}&new=true`
+        : `/track-order/${targetId}?new=true`;
+      setTimeout(() => {
+        navigate(targetUrl, { state: { ...(orderObj || data), fromCheckout: true } });
+      }, 600);
+      return true;
+    }
+
+    // Expired, cancelled, refunded, or idle order: clear stale session and return cleanly to checkout
+    if (
+      orderStat === 'cancelled' ||
+      payStat === 'expired' ||
+      payStat === 'refunded' ||
+      uiState === 'expired' ||
+      uiState === 'refunded' ||
+      uiState === 'idle'
+    ) {
+      stopPolling();
+      persistActiveOrderSession(null);
+      setPaymentState('idle');
+      setPaymentMessage('');
+      setWarningBanner(null);
+      return true;
+    }
+
+    // Confirmed terminal failure from M-Pesa or admin
+    if (
+      payStat === 'failed' ||
+      attemptStat === 'FAILED' ||
+      attemptStat === 'CANCELLED' ||
+      uiState === 'failed'
+    ) {
+      stopPolling();
+      setPaymentState('failed');
+      setCanRetryPayment(true);
+      setRetryCountdownSec(0);
+      setWarningBanner(null);
+      setPaymentMessage(data.message || 'M-Pesa payment was cancelled or declined. You can try again below.');
+      return true;
+    }
+
+    // Review state (after 10m unconfirmed timeout or manual claim)
+    if (uiState === 'review' || data.isReviewRequired) {
+      stopPolling();
+      setPaymentState('review');
+      setCanRetryPayment(false);
+      setWarningBanner(data.warningMessage || "If you received an M-Pesa confirmation SMS, don't pay again.");
+      setPaymentMessage(
+        data.message ||
+        `We are verifying your payment for Order #${orderObj?.orderNumber || data.orderNumber}. Please contact our support team if you need assistance.`
+      );
+      return true;
+    }
+
+    // Unknown outcome state (respects STK_RETRY_SAFE_WINDOW_MS)
+    if (uiState === 'unknown' || data.isUnknownOutcome || attemptStat === 'RECONCILIATION_REQUIRED' || attemptStat === 'UNKNOWN') {
+      setPaymentState('unknown');
+      const allowRetry = Boolean(data.canRetry);
+      setCanRetryPayment(allowRetry);
+      if (!allowRetry && data.retryAfterSeconds > 0) {
+        setRetryCountdownSec(data.retryAfterSeconds);
       }
+      setWarningBanner(
+        allowRetry
+          ? (data.warningMessage || "If you received an M-Pesa confirmation SMS, don't pay again.")
+          : null
+      );
+      setPaymentMessage(
+        data.message ||
+        'We have not received final confirmation from M-Pesa yet. Checking status automatically...'
+      );
+      return false;
     }
-    return newErrors;
+
+    if (attemptStat === 'PENDING' || attemptStat === 'INITIATING' || uiState === 'waiting') {
+      setPaymentState('waiting');
+      setCanRetryPayment(false);
+      return false;
+    }
+
+    return false;
+  }, [clearCart, navigate, persistActiveOrderSession, stopPolling]);
+
+  const pollStatusOnce = useCallback(async (orderObj) => {
+    if (!orderObj?.orderId) return true;
+    try {
+      const res = await getOrderStatus(
+        orderObj.orderId,
+        orderObj.accessToken ? { token: orderObj.accessToken } : {}
+      );
+      if (res?.data) {
+        return Boolean(applyOrderStatusPayload(res.data, orderObj));
+      }
+      return false;
+    } catch (err) {
+      // If order not found (404), order session does not exist on server.
+      // Stop polling and clear stale session so UI does not loop endlessly.
+      if (err?.response?.status === 404) {
+        stopPolling();
+        persistActiveOrderSession(null);
+        setPaymentState('idle');
+        setPollReconnecting(false);
+        return true;
+      }
+      // Principle: A failed poll NEVER marks the payment as failed.
+      // Keep the last known modal state and show a reconnecting banner.
+      if (!err?.response || err.response.status >= 500) {
+        setPollReconnecting(true);
+      }
+      return false;
+    }
+  }, [applyOrderStatusPayload, persistActiveOrderSession, stopPolling]);
+
+  const startOrderPolling = useCallback((orderObj) => {
+    stopPolling();
+    pollTimerRef.current = setInterval(() => {
+      pollStatusOnce(orderObj);
+    }, 3500);
+  }, [pollStatusOnce, stopPolling]);
+
+  // Restore state from GET /orders/:id/status on reload or mount if an active order exists in sessionStorage
+  useEffect(() => {
+    if (!activeOrder?.orderId) return;
+    setClaimOrderNumber(activeOrder.orderNumber || '');
+    pollStatusOnce(activeOrder).then((isTerminal) => {
+      if (!isTerminal) {
+        startOrderPolling(activeOrder);
+      }
+    });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Resume polling immediately on browser's online event
+  useEffect(() => {
+    const handleOnline = () => {
+      setPollReconnecting(false);
+      if (activeOrder?.orderId) {
+        pollStatusOnce(activeOrder);
+        startOrderPolling(activeOrder);
+      }
+    };
+    const handleOffline = () => {
+      if (paymentState !== 'idle' && paymentState !== 'succeeded') {
+        setPollReconnecting(true);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [activeOrder, paymentState, pollStatusOnce, startOrderPolling]);
+
+  // Execute pay request with automatic network-level retry reusing the same Idempotency-Key
+  const executePayRequestWithBackoff = useCallback(async (orderObj, idempotencyKey, attemptIndex = 0) => {
+    const backoffDelaysMs = [1500, 3500, 7000];
+    try {
+      const payRes = await payOrder(
+        orderObj.orderId,
+        {
+          phoneNumber: toCanonicalPhone(form.phone),
+          sessionId: getFunnelSessionId(),
+          token: orderObj.accessToken
+        },
+        {
+          headers: {
+            'Idempotency-Key': idempotencyKey,
+            ...(orderObj.accessToken ? { 'X-Order-Access-Token': orderObj.accessToken } : {})
+          }
+        }
+      );
+
+      setPollReconnecting(false);
+      const payData = payRes?.data || {};
+      if (payData.businessDisplayName) {
+        setBusinessDisplayName(payData.businessDisplayName);
+      }
+
+      const terminalHandled = applyOrderStatusPayload(payData, orderObj);
+      if (!terminalHandled) {
+        setPaymentState(payData.isUnknownOutcome ? 'unknown' : 'waiting');
+        startOrderPolling(orderObj);
+      }
+    } catch (err) {
+      const resp = err?.response?.data;
+      const status = err?.response?.status;
+
+      // 0. Order not found on server (404)
+      if (status === 404) {
+        stopPolling();
+        persistActiveOrderSession(null);
+        setPaymentState('idle');
+        setCanRetryPayment(false);
+        setPollReconnecting(false);
+        showNotification?.('Previous order was not found. Please review and place your order again.', 'warning');
+        return;
+      }
+
+      // 1. Network loss / no response: NEVER show failed or Pay button; reuse same key with backoff
+      if (!err?.response) {
+        setPaymentState('connection_lost');
+        setPollReconnecting(true);
+        setCanRetryPayment(false);
+        setPaymentMessage('Connection problem. Your payment may still be processing. Reconnecting...');
+        if (attemptIndex === 0) {
+          trackFunnelEvent('payment_connection_lost');
+        }
+
+        if (attemptIndex < backoffDelaysMs.length) {
+          retryNetworkTimeoutRef.current = setTimeout(() => {
+            executePayRequestWithBackoff(orderObj, idempotencyKey, attemptIndex + 1);
+          }, backoffDelaysMs[attemptIndex]);
+        } else {
+          // Switch to status polling using GET /orders/:id/status so we recover as soon as network returns
+          startOrderPolling(orderObj);
+        }
+        return;
+      }
+
+      // 2. PHONE_BUSY (409): cross-order phone guard or Daraja 500.001.1001 subscriber lock
+      if (status === 409 && resp?.code === 'PHONE_BUSY') {
+        stopPolling();
+        const waitSec = Number(resp.retryAfterSeconds) || 30;
+        setPaymentState('phone_busy');
+        setCanRetryPayment(false);
+        setRetryCountdownSec(waitSec);
+        setPaymentMessage(
+          'Your phone has another M-Pesa request in progress. Finish or cancel it, then tap Try again.'
+        );
+        return;
+      }
+
+      // 3. Uncertain 202 or 5xx gateway error: treat as unknown outcome, never as failed
+      if (status === 202 || (status >= 500 && resp?.isUnknownOutcome)) {
+        applyOrderStatusPayload(resp || { uiState: 'unknown', isUnknownOutcome: true }, orderObj);
+        startOrderPolling(orderObj);
+        return;
+      }
+
+      // 4. Confirmed initiation rejection where no push was sent
+      stopPolling();
+      setPaymentState('failed');
+      setCanRetryPayment(true);
+      setRetryCountdownSec(0);
+      setPaymentMessage(resp?.message || 'M-Pesa could not start the payment. You can safely retry.');
+    }
+  }, [applyOrderStatusPayload, form.phone, startOrderPolling, stopPolling]);
+
+  const initiatePaymentForOrder = async (orderObj, { isNewClick = true } = {}) => {
+    if (retryNetworkTimeoutRef.current) clearTimeout(retryNetworkTimeoutRef.current);
+    setPaymentState('waiting');
+    setPollReconnecting(false);
+    setWarningBanner(null);
+    setPaymentMessage(`Check your phone (${form.phone.trim()}) for the M-Pesa PIN prompt...`);
+
+    const idempotencyKey = getOrCreateClickPayKey(
+      typeof window !== 'undefined' ? window.sessionStorage : null,
+      orderObj.orderId,
+      isNewClick
+    );
+
+    await executePayRequestWithBackoff(orderObj, idempotencyKey, 0);
   };
 
-  const handleContinueToPayment = (e) => {
-    if (e) e.preventDefault();
-    const shipErrors = validateShipping();
-    if (Object.keys(shipErrors).length > 0) {
-      setErrors(shipErrors);
-      showNotification('Please fill in your delivery details correctly', 'error');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+  const handleFieldChange = (field, value) => {
+    if (paymentState === 'idle') {
+      orderIdempotencyKeyRef.current = null;
+    }
+
+    setForm((prev) => {
+      const next = { ...prev, [field]: value };
+      if (field === 'county') {
+        const towns = KENYA_LOCATIONS[value] || [];
+        next.town = towns[0] || '';
+      }
+      return next;
+    });
+  };
+
+  const handleFieldBlur = (field) => {
+    setTouched((prev) => ({ ...prev, [field]: true }));
+    triggerSaveDraft(form);
+  };
+
+  const handleApplyPromo = (e) => {
+    e?.preventDefault();
+    const clean = promoCodeInput.trim().toUpperCase();
+    if (!clean) {
+      setAppliedPromoCode('');
+      setPromoFeedback(null);
       return;
     }
-    setErrors({});
-    setCurrentStep(2);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    setAppliedPromoCode(clean);
   };
 
-  const validatePayment = () => {
-    const newErrors = {};
-    if (paymentMethod === 'cod' && !codConfirmed) {
-      newErrors.cod = 'Please confirm authorization for Cash on Delivery';
-    }
-    if (paymentMethod === 'mpesa') {
-      const targetPhone = (useDifferentPhone && mpesaPhone) ? mpesaPhone : (shippingInfo.phone || user?.phone || mpesaPhone || '');
-      const clean = targetPhone.replace(/[^0-9]/g, '');
-      if (!clean || clean.length < 9) {
-        newErrors.mpesaPhone = 'Please provide a valid phone number for the M-Pesa STK prompt';
-      }
-    }
-    return newErrors;
-  };
-
-  const handlePlaceOrder = async () => {
-    // Zero-tolerance out-of-stock check
-    if (cart.some(item => isProductOutOfStock(item))) {
-      showNotification('Some items in your cart are out of stock. Please remove them to proceed.', 'error');
-      navigate('/#coffee-shop');
-      return false;
+  const createOrderWithMethod = async (method = 'mpesa') => {
+    if (!orderIdempotencyKeyRef.current) {
+      orderIdempotencyKeyRef.current = generateIdempotencyKey('order');
     }
 
-    const shipErrors = validateShipping();
-    const payErrors = validatePayment();
-    const combinedErrors = { ...shipErrors, ...payErrors };
-
-    if (Object.keys(combinedErrors).length > 0) {
-      setErrors(combinedErrors);
-      if (Object.keys(shipErrors).length > 0 && currentStep === 2) {
-        setCurrentStep(1);
-      }
-      showNotification('Please fill in required fields correctly', 'error');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return false;
-    }
-
-    if (paymentMethod === 'cod' && total > 20000) {
-      showNotification('Cash on delivery is limited to KSh 20,000. Please select Paybill.', 'error');
-      return false;
-    }
-
-    await processOrder();
-    return true;
-  };
-
-  const processOrder = async (paymentData = null) => {
-    setLoading(true);
-    // Backup cart in case customer wants to change payment method from Paybill screen
-    cartBackupRef.current = cart.map(item => ({ ...item }));
-    try {
-      const orderData = {
-        shippingAddress: {
-          ...shippingInfo,
-          phone: shippingInfo.phone?.trim() && shippingInfo.phone.trim() !== '+254' && shippingInfo.phone.trim() !== '+254 '
-            ? shippingInfo.phone
-            : (user?.phone || '+254 700 000 000'),
-          city: shippingInfo.country === 'Kenya' ? shippingInfo.county : shippingInfo.city
+    const orderRes = await createOrder(
+      {
+        contact: {
+          name: form.name.trim(),
+          phone: toCanonicalPhone(form.phone),
+          ...(form.email.trim() ? { email: form.email.trim() } : {})
         },
-        paymentMethod,
-        items: cart.map(item => ({
-          product: item.productId || item._id || item.id,
-          name: item.name,
-          price: typeof item.price === 'number' ? item.price : parseFloat(item.price || 0),
-          quantity: Math.max(1, parseInt(item.quantity) || 1),
-          size: item.size || 'Standard',
-          image: item.images?.[0]?.url || item.image || '/default-product.jpg'
-        })),
-        subtotal,
-        shippingCost,
-        totalAmount: total,
-        useStoreCredit: !!appliedStoreCredit || applyStoreCredit,
-        appliedStoreCredit,
-        couponCode: couponData?.code,
-        isSubscription,
-        subscriptionFrequency: isSubscription ? subscriptionFrequency : undefined,
-        idempotencyKey: idempotencyKeyRef.current,
-        paymentData: paymentData || null
-      };
-
-      const response = await fetch('/api/orders', {
-        method: 'POST',
+        shipping: {
+          county: form.county,
+          town: form.town,
+          address: form.address.trim()
+        },
+        promoCode: appliedPromoCode || undefined,
+        paymentMethod: method,
+        clientDisplayedTotal: pricing.total,
+        items: cart.map((item) => ({
+          productId: item.productId || item._id || item.id,
+          qty: Number(item.quantity) || 1,
+          size: item.size,
+          grind: item.grind
+        }))
+      },
+      {
         headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(orderData)
-      });
-
-      const result = await response.json();
-      if (result.success) {
-        const order = result.data;
-        if (paymentMethod === 'mpesa') {
-          // Trigger STK push processing modal
-          setCreatedOrderId(order._id || order.id);
-          setCreatedOrderNumber(order.orderNumber);
-          setShowPaymentModal(true);
-        } else if (paymentMethod === 'paybill') {
-          // Paybill reservation - keep cart intact so user can switch methods if needed
-          setCreatedPaybillOrder(order);
-          setCurrentStep(3);
-          showNotification('Order reserved! Complete payment via M-Pesa Paybill below to confirm.', 'info');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        } else {
-          clearCart();
-          showNotification('Order success! Asante sana.', 'success');
-          navigate(`/order-confirmation/${order._id || order.id}`);
+          'Idempotency-Key': orderIdempotencyKeyRef.current
         }
-      } else {
-        throw new Error(result.message || 'Order placement failed');
       }
-    } catch (error) {
-      showNotification(error.message, 'error');
-    } finally {
-      setLoading(false);
+    );
+
+    const data = orderRes?.data || {};
+    const created = {
+      orderId: data.orderId || data.data?._id,
+      orderNumber: data.orderNumber || data.data?.orderNumber,
+      accessToken: data.accessToken || data.data?.accessToken,
+      total: data.total ?? data.data?.total
+    };
+
+    persistActiveOrderSession(created);
+    return created;
+  };
+
+  const handlePayWithMpesa = async (e, forcedMethod = null) => {
+    e?.preventDefault();
+    const effectiveMethod = forcedMethod || paymentMethodChoice;
+
+    setTouched({
+      phone: true,
+      name: true,
+      county: true,
+      town: true,
+      address: true,
+      email: true
+    });
+
+    if (!isFormValid) {
+      showNotification?.('Please complete the highlighted delivery fields.', 'error');
+      return;
+    }
+
+    // If DTB Paybill selected: create order and transition directly to DTB code entry
+    if (effectiveMethod === 'dtb_paybill') {
+      try {
+        setPaymentState('submitting');
+        setPaymentMessage('Reserving your coffee & generating DTB Paybill reference...');
+        const orderObj = await createOrderWithMethod('paybill');
+        setPaymentState('dtb_paybill');
+        setPaymentMessage(`Please transfer KES ${(orderObj.total ?? pricing.total)?.toLocaleString()} to DTB Paybill 516600, then enter your confirmation code below.`);
+      } catch (err) {
+        setPaymentState('idle');
+        const resp = err?.response?.data;
+        showNotification?.(resp?.message || 'Could not place order. Please review your details.', 'error');
+      }
+      return;
+    }
+
+    // M-Pesa STK Push flow
+    if (activeOrder?.orderId) {
+      await initiatePaymentForOrder(activeOrder, { isNewClick: true });
+      return;
+    }
+
+    setPaymentState('submitting');
+    setPaymentMessage('Reserving your coffee & preparing M-Pesa prompt...');
+
+    try {
+      const created = await createOrderWithMethod('mpesa');
+      await initiatePaymentForOrder(created, { isNewClick: true });
+    } catch (err) {
+      if (!err?.response) {
+        setPaymentState('connection_lost');
+        setPollReconnecting(true);
+        setPaymentMessage('Connection problem. Your payment may still be processing. Reconnecting...');
+        trackFunnelEvent('payment_connection_lost');
+        return;
+      }
+
+      const resp = err?.response?.data;
+      setPaymentState('idle');
+      if (resp?.code === 'INSUFFICIENT_STOCK' || resp?.code === 'PRODUCT_UNAVAILABLE' || resp?.code === 'NO_DELIVERY_ZONE') {
+        setPricingIssue({
+          code: resp.code,
+          message: resp.message,
+          details: resp.details || {}
+        });
+      }
+      showNotification?.(resp?.message || 'Could not place order. Please review your details.', 'error');
     }
   };
 
-  const currentAvailableTowns = useMemo(() => {
-    if (shippingInfo.country === 'Kenya' && shippingInfo.county) {
-      return KENYA_LOCATIONS[shippingInfo.county] || [];
+  const handleReportOrClaimDtbCode = async (e) => {
+    e?.preventDefault();
+    const cleanCode = (dtbCode || claimMpesaCode || '').trim().toUpperCase();
+    if (!cleanCode) {
+      setDtbFeedback({ error: true, message: 'Enter your M-Pesa transaction code (e.g. QKH7123456).' });
+      return;
     }
-    return [];
-  }, [shippingInfo.county, shippingInfo.country]);
+
+    setSubmittingDtbCode(true);
+    setDtbFeedback(null);
+
+    try {
+      let targetOrder = activeOrder;
+      if (!targetOrder?.orderId) {
+        targetOrder = await createOrderWithMethod('paybill');
+      }
+
+      if (!targetOrder?.orderId) {
+        throw new Error('Order could not be initialized. Please check your delivery details.');
+      }
+
+      const res = await claimOrderPayment(
+        targetOrder.orderId,
+        {
+          orderNumber: targetOrder.orderNumber,
+          mpesaCode: cleanCode,
+          sessionId: getFunnelSessionId(),
+          token: targetOrder.accessToken,
+          notes: 'Customer transferred via Diamond Trust Bank (DTB) Paybill 516600 (Acc: 934558)'
+        },
+        {
+          headers: targetOrder.accessToken ? { 'X-Order-Access-Token': targetOrder.accessToken } : {}
+        }
+      );
+
+      stopPolling();
+      clearCart();
+      try {
+        localStorage.removeItem(LOCAL_DRAFT_STORAGE_KEY);
+        sessionStorage.removeItem(SESSION_PAY_STATE_KEY);
+      } catch { }
+
+      setPaymentState('review');
+      setPaymentMessage(`✓ Code ${cleanCode} submitted! Our finance team is verifying it against DTB statements.`);
+      setClaimSubmitted(true);
+      setDtbFeedback({
+        error: false,
+        message: res?.data?.message || 'M-Pesa code submitted for DTB bank verification.'
+      });
+      showNotification?.('Payment code submitted for verification! Your order is reserved.', 'success');
+
+      // Seamlessly navigate to live Order Tracking page
+      const targetId = targetOrder.orderNumber || targetOrder.orderId;
+      const targetUrl = targetOrder.accessToken
+        ? `/track-order/${targetId}?token=${encodeURIComponent(targetOrder.accessToken)}&new=true`
+        : `/track-order/${targetId}?new=true`;
+      setTimeout(() => {
+        navigate(targetUrl, { state: { ...targetOrder, paymentStatus: 'payment_reported', mpesaCode: cleanCode, fromCheckout: true } });
+      }, 900);
+    } catch (err) {
+      setDtbFeedback({
+        error: true,
+        message: err?.response?.data?.message || 'Could not submit code. Please check and try again.'
+      });
+    } finally {
+      setSubmittingDtbCode(false);
+    }
+  };
+
+  const copyToClipboard = (text, fieldName) => {
+    if (!text) return;
+    try {
+      navigator.clipboard.writeText(text);
+      setCopiedDtbField(fieldName);
+      setTimeout(() => setCopiedDtbField(null), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
+  const switchToDtbPaybill = () => {
+    setPaymentMethodChoice('dtb_paybill');
+    if (activeOrder?.orderId) {
+      setPaymentState('dtb_paybill');
+      setPaymentMessage(`Please transfer KES ${(activeOrder.total ?? pricing.total)?.toLocaleString()} to DTB Paybill 516600, then enter your confirmation code below.`);
+    } else {
+      setPaymentState('idle');
+    }
+  };
+
+  const handleCancelPayment = useCallback(() => {
+    stopPolling();
+    if (retryNetworkTimeoutRef.current) clearTimeout(retryNetworkTimeoutRef.current);
+    persistActiveOrderSession(null);
+    setPaymentState('idle');
+    setPaymentMessage('');
+    setWarningBanner(null);
+    setClaimFeedback(null);
+    setShowClaimForm(false);
+    setClaimMpesaCode('');
+    setPollReconnecting(false);
+  }, [persistActiveOrderSession, stopPolling]);
+
+  const switchToStk = () => {
+    setPaymentMethodChoice('stk');
+    setPaymentMessage('');
+    setPaymentState('idle');
+  };
+
+  const renderDtbPaybillCard = () => {
+    const amountVal = activeOrder?.total ?? pricing.total ?? localItemsTotal;
+    const orderNum = activeOrder?.orderNumber;
+
+    return (
+      <div
+        className="chk-dtb-paybill-card"
+        style={{
+          background: '#F8FAFC',
+          border: '1px solid #CBD5E1',
+          borderRadius: '12px',
+          padding: '1rem',
+          marginTop: '0.6rem',
+          textAlign: 'left'
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem' }}>
+          <span style={{ fontSize: '1.1rem' }}>🏦</span>
+          <div>
+            <div style={{ fontWeight: 800, fontSize: '0.88rem', color: '#0F172A' }}>
+              Diamond Trust Bank (DTB) Paybill
+            </div>
+            <div style={{ fontSize: '0.74rem', color: '#64748B' }}>
+              Manual M-Pesa Paybill transfer (not an automated SIM prompt)
+            </div>
+          </div>
+        </div>
+
+        {/* DTB Paybill Instruction Details */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
+            gap: '0.5rem',
+            background: '#FFFFFF',
+            padding: '0.75rem',
+            borderRadius: '8px',
+            border: '1px solid #E2E8F0',
+            marginBottom: '0.75rem'
+          }}
+        >
+          <div>
+            <div style={{ fontSize: '0.68rem', color: '#64748B', textTransform: 'uppercase', fontWeight: 700 }}>
+              Paybill No.
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', marginTop: '2px' }}>
+              <span style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '0.95rem', color: '#0F172A' }}>
+                516600
+              </span>
+              <button
+                type="button"
+                onClick={() => copyToClipboard('516600', 'paybill')}
+                style={{
+                  border: 'none',
+                  background: copiedDtbField === 'paybill' ? '#DCFCE7' : '#F1F5F9',
+                  color: copiedDtbField === 'paybill' ? '#166534' : '#475569',
+                  padding: '2px 6px',
+                  borderRadius: '4px',
+                  fontSize: '0.68rem',
+                  cursor: 'pointer'
+                }}
+              >
+                {copiedDtbField === 'paybill' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <div style={{ fontSize: '0.66rem', color: '#94A3B8' }}>Diamond Trust Bank</div>
+          </div>
+
+          <div>
+            <div style={{ fontSize: '0.68rem', color: '#64748B', textTransform: 'uppercase', fontWeight: 700 }}>
+              Account No.
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', marginTop: '2px' }}>
+              <span style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '0.95rem', color: '#0F172A' }}>
+                934558
+              </span>
+              <button
+                type="button"
+                onClick={() => copyToClipboard('934558', 'account')}
+                style={{
+                  border: 'none',
+                  background: copiedDtbField === 'account' ? '#DCFCE7' : '#F1F5F9',
+                  color: copiedDtbField === 'account' ? '#166534' : '#475569',
+                  padding: '2px 6px',
+                  borderRadius: '4px',
+                  fontSize: '0.68rem',
+                  cursor: 'pointer'
+                }}
+              >
+                {copiedDtbField === 'account' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <div style={{ fontSize: '0.66rem', color: '#94A3B8' }}>Rerendet Farm DTB</div>
+          </div>
+
+          {orderNum && (
+            <div>
+              <div style={{ fontSize: '0.68rem', color: '#64748B', textTransform: 'uppercase', fontWeight: 700 }}>
+                Reference / Remarks
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', marginTop: '2px' }}>
+                <span style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '0.86rem', color: '#0F172A' }}>
+                  {orderNum}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copyToClipboard(orderNum, 'ref')}
+                  style={{
+                    border: 'none',
+                    background: copiedDtbField === 'ref' ? '#DCFCE7' : '#F1F5F9',
+                    color: copiedDtbField === 'ref' ? '#166534' : '#475569',
+                    padding: '2px 6px',
+                    borderRadius: '4px',
+                    fontSize: '0.68rem',
+                    cursor: 'pointer'
+                  }}
+                >
+                  {copiedDtbField === 'ref' ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <div style={{ fontSize: '0.66rem', color: '#94A3B8' }}>Order Number</div>
+            </div>
+          )}
+
+          <div>
+            <div style={{ fontSize: '0.68rem', color: '#64748B', textTransform: 'uppercase', fontWeight: 700 }}>
+              Amount
+            </div>
+            <div style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '0.95rem', color: '#0F172A', marginTop: '2px' }}>
+              KES {Number(amountVal || 0).toLocaleString()}
+            </div>
+          </div>
+        </div>
+
+        {/* Code Entry Input Box */}
+        <div style={{ marginTop: '0.6rem' }}>
+          <label
+            htmlFor="chk-dtb-mpesa-code"
+            style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#1E293B', marginBottom: '0.3rem' }}
+          >
+            Enter M-Pesa Confirmation Code:
+          </label>
+          <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <input
+              id="chk-dtb-mpesa-code"
+              type="text"
+              value={dtbCode}
+              onChange={(e) => setDtbCode(e.target.value.toUpperCase())}
+              placeholder="e.g. QKH7123456"
+              maxLength={15}
+              style={{
+                flex: 1,
+                padding: '0.65rem 0.85rem',
+                border: '1px solid #CBD5E1',
+                borderRadius: '8px',
+                fontFamily: 'monospace',
+                fontSize: '0.95rem',
+                textTransform: 'uppercase',
+                background: '#FFFFFF',
+                letterSpacing: '1px'
+              }}
+            />
+            <button
+              type="button"
+              disabled={submittingDtbCode || !dtbCode.trim()}
+              onClick={handleReportOrClaimDtbCode}
+              style={{
+                padding: '0 1.1rem',
+                background: '#D97706',
+                color: '#FFFFFF',
+                border: 'none',
+                borderRadius: '8px',
+                fontWeight: 700,
+                fontSize: '0.84rem',
+                cursor: submittingDtbCode || !dtbCode.trim() ? 'not-allowed' : 'pointer',
+                opacity: submittingDtbCode || !dtbCode.trim() ? 0.6 : 1,
+                whiteSpace: 'nowrap'
+              }}
+            >
+              {submittingDtbCode ? 'Submitting...' : 'Submit Code'}
+            </button>
+          </div>
+
+          {dtbFeedback && (
+            <div
+              style={{
+                marginTop: '0.45rem',
+                fontSize: '0.76rem',
+                color: dtbFeedback.error ? '#DC2626' : '#16A34A',
+                fontWeight: 600
+              }}
+            >
+              {dtbFeedback.message}
+            </div>
+          )}
+
+          <div style={{ marginTop: '0.5rem', fontSize: '0.72rem', color: '#64748B', lineHeight: '1.4' }}>
+            ⏱ Stock is reserved for 12 hours upon code submission while our finance team confirms your DTB payment.
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const handleSubmitManualClaim = async (e) => {
+    e?.preventDefault();
+    if (!activeOrder?.orderId) return;
+    const cleanCode = claimMpesaCode.trim().toUpperCase();
+    if (!cleanCode) {
+      setClaimFeedback({ error: true, message: 'Enter your M-Pesa confirmation code.' });
+      return;
+    }
+
+    setSubmittingClaim(true);
+    setClaimFeedback(null);
+    try {
+      const res = await claimOrderPayment(
+        activeOrder.orderId,
+        {
+          orderNumber: (claimOrderNumber || activeOrder.orderNumber || '').trim().toUpperCase(),
+          mpesaCode: cleanCode,
+          sessionId: getFunnelSessionId(),
+          token: activeOrder.accessToken
+        },
+        {
+          headers: activeOrder.accessToken
+            ? { 'X-Order-Access-Token': activeOrder.accessToken }
+            : {}
+        }
+      );
+
+      stopPolling();
+      clearCart();
+      try {
+        localStorage.removeItem(LOCAL_DRAFT_STORAGE_KEY);
+        sessionStorage.removeItem(SESSION_PAY_STATE_KEY);
+      } catch { }
+
+      setClaimSubmitted(true);
+      setShowClaimForm(false);
+      setPaymentState('review');
+      setCanRetryPayment(false);
+      setClaimFeedback({
+        error: false,
+        message: res?.data?.message || 'Claim submitted. Our team will verify it against the M-Pesa statement.'
+      });
+      showNotification?.('Confirmation code submitted! Redirecting to your order...', 'success');
+
+      const targetId = activeOrder.orderNumber || activeOrder.orderId;
+      const targetUrl = activeOrder.accessToken
+        ? `/track-order/${targetId}?token=${encodeURIComponent(activeOrder.accessToken)}`
+        : `/track-order/${targetId}`;
+      setTimeout(() => {
+        navigate(targetUrl, { state: { ...activeOrder, paymentStatus: 'payment_reported', mpesaCode: cleanCode, fromCheckout: true } });
+      }, 1000);
+    } catch (err) {
+      setClaimFeedback({
+        error: true,
+        message: err?.response?.data?.message || 'Could not submit confirmation code. Please try again.'
+      });
+    } finally {
+      setSubmittingClaim(false);
+    }
+  };
+
+  const isFormLocked = paymentState !== 'idle' && paymentState !== 'failed';
+  const effectiveDisplayAmount = activeOrder?.total ?? pricing.total ?? localItemsTotal;
 
   if (authLoading) {
     return (
       <div className="checkout-page" style={{ minHeight: '80vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <BrandLoader minHeight="70vh" subtitle="PREPARING CHECKOUT DISPATCH" />
+        <BrandLoader minHeight="70vh" subtitle="PREPARING CHECKOUT" />
       </div>
     );
   }
 
-  return (
-    <div className="checkout-page">
-      <div className="checkout-container">
-
-        {/* ── Top Stepper Progress Bar (Pixel-Perfect from Mockup) ── */}
-        <div className="checkout-stepper-wrap">
-          <div className="checkout-stepper">
-            {/* Step 1: SHIPPING */}
-            <div
-              className={`stepper-step ${currentStep > 1 || createdPaybillOrder ? 'completed' : currentStep === 1 ? 'active' : ''}`}
-              onClick={() => {
-                if (createdPaybillOrder) handleCancelPaybillReservation();
-                else if (currentStep > 1) setCurrentStep(1);
-              }}
-              title="Delivery Details"
-              style={{ cursor: 'pointer' }}
-            >
-              <div className="stepper-circle">
-                {currentStep > 1 || createdPaybillOrder ? '✓' : '1'}
-              </div>
-              <span className="stepper-label">SHIPPING</span>
-            </div>
-
-            <div className={`stepper-line ${createdPaybillOrder || currentStep >= 2 ? 'active' : ''}`} />
-
-            {/* Step 2: PAYMENT / RESERVATION */}
-            <div
-              className={`stepper-step ${createdPaybillOrder ? 'active' : currentStep === 2 ? 'active' : currentStep > 2 ? 'completed' : ''}`}
-              onClick={() => {
-                if (createdPaybillOrder) handleCancelPaybillReservation();
-                else if (currentStep === 1) handleContinueToPayment();
-              }}
-              style={{ cursor: 'pointer' }}
-            >
-              <div className="stepper-circle">
-                {createdPaybillOrder ? '⏳' : currentStep > 2 ? '✓' : '2'}
-              </div>
-              <span className="stepper-label">{createdPaybillOrder ? 'PAYMENT PENDING' : 'PAYMENT'}</span>
-            </div>
-
-            <div className={`stepper-line ${!createdPaybillOrder && currentStep >= 3 ? 'active' : ''}`} />
-
-            {/* Step 3: CONFIRMATION (ONLY ONCE PAID/VERIFIED) */}
-            <div className={`stepper-step ${!createdPaybillOrder && currentStep === 3 ? 'completed active' : 'disabled'}`}>
-              <div className="stepper-circle">3</div>
-              <span className="stepper-label">CONFIRMATION</span>
-            </div>
+  if (cart.length === 0 && !activeOrder) {
+    return (
+      <main className="checkout-page">
+        <div className="checkout-container" style={{ maxWidth: '640px', textAlign: 'center', paddingTop: '2rem' }}>
+          <div className="chk-card-panel" style={{ padding: '3rem 1.75rem' }}>
+            <FaShoppingBag size={36} style={{ opacity: 0.45, marginBottom: '0.75rem' }} />
+            <h1 style={{ fontSize: '1.5rem', marginBottom: '0.5rem' }}>Your cart is empty</h1>
+            <p style={{ color: 'var(--chk-text-muted)', marginBottom: '1.5rem' }}>
+              Add freshly roasted highland coffee to your cart to proceed to checkout.
+            </p>
+            <Link to="/" className="chk-gold-pay-btn" style={{ display: 'inline-flex', width: 'auto', padding: '0 1.75rem', textDecoration: 'none' }}>
+              Return to Shop
+            </Link>
           </div>
         </div>
+      </main>
+    );
+  }
 
-        {/* ── Payment Processing Modal (M-Pesa STK & Card Processing) ── */}
-        <PaymentProcessingModal
-          isOpen={showPaymentModal}
-          paymentMethod="mpesa"
-          amount={total}
-          phone={useDifferentPhone && mpesaPhone ? mpesaPhone : (shippingInfo.phone || user?.phone || mpesaPhone)}
-          orderId={createdOrderId}
-          orderNumber={createdOrderNumber}
-          onSuccess={() => {
-            setShowPaymentModal(false);
-            clearCart();
-            showNotification('Order placed and paid successfully! Asante.', 'success');
-            navigate(`/order-confirmation/${createdOrderId}`);
-          }}
-          onFailure={(msg) => {
-            setShowPaymentModal(false);
-            if (msg) showNotification(msg, 'error');
-            // User remains on Step 2 Payment - never forced into Paybill!
-          }}
-          onCancel={() => {
-            setShowPaymentModal(false);
-            showNotification('Payment prompt closed. You can retry STK Push or choose another payment method.', 'info');
-            // User remains on Step 2 Payment - never forced into Paybill!
-          }}
-        />
+  const remainingForFreeDelivery = pricing.freeDeliveryThreshold && pricing.itemsTotal - pricing.discount < pricing.freeDeliveryThreshold
+    ? pricing.freeDeliveryThreshold - (pricing.itemsTotal - pricing.discount)
+    : 0;
 
-        {/* ── Main Two-Column Layout ── */}
-        <div className="checkout-main-grid">
+  return (
+    <main className="checkout-page">
+      <div className="checkout-container">
+        {/* ── Slim 2-Step Progress Indicator: Delivery and payment → Confirmation ── */}
+        <nav className="chk-slim-progress" aria-label="Checkout progress">
+          <div className="chk-slim-step active">
+            <span className="chk-slim-dot">1</span>
+            <span className="chk-slim-label">Delivery and payment</span>
+          </div>
+          <div className="chk-slim-divider" />
+          <div className={`chk-slim-step ${paymentState === 'succeeded' ? 'active' : ''}`}>
+            <span className="chk-slim-dot">{paymentState === 'succeeded' ? <FaCheck size={10} /> : '2'}</span>
+            <span className="chk-slim-label">Confirmation</span>
+          </div>
+        </nav>
 
-          {/* ══════ LEFT COLUMN ══════ */}
-          <div className="checkout-left-column">
+        {/* ── Alerts for price changes, stock issues, or uncovered zones ── */}
+        {pricing.priceChanged && (
+          <div className="chk-alert-banner warning" role="status">
+            <FaExclamationTriangle />
+            <span>One or more item prices were updated to reflect the latest store pricing. Please review your total before paying.</span>
+          </div>
+        )}
 
-            {/* STEP 1: SHIPPING PROTOCOL */}
-            {!createdPaybillOrder && currentStep === 1 && (
-              <div className="checkout-step-content animated-fade-in">
-                <h2 className="checkout-section-title">Delivery Details</h2>
+        {pricingIssue && (
+          <div className="chk-alert-banner error" role="alert">
+            <FaExclamationTriangle />
+            <div>
+              <strong>{pricingIssue.message}</strong>
+            </div>
+          </div>
+        )}
 
-                {user?.addresses && user.addresses.length > 0 && (
-                  <div className="chk-saved-addresses-wrapper">
-                    <div className="chk-saved-header">
-                      <span className="chk-saved-title">Saved Delivery Addresses</span>
-                      <span className="chk-saved-hint">Click an address to auto-fill</span>
-                    </div>
+        {/* ── Two-Column Single-Page Layout (Form Left, Summary + Pay Right) ── */}
+        <form className="chk-single-grid" onSubmit={handlePayWithMpesa} noValidate>
+          {/* LEFT COLUMN: 5-Field Delivery Form */}
+          <section className={`chk-card-panel chk-form-column ${isFormLocked ? 'is-locked' : ''}`} aria-label="Delivery details">
+            <div className="chk-panel-header">
+              <h1 className="chk-panel-title">Delivery Details</h1>
+              {isFormLocked && (
+                <span className="chk-locked-pill">
+                  <FaLock size={11} /> Locked during payment
+                </span>
+              )}
+            </div>
 
-                    <div className="chk-saved-addresses-grid">
-                      {user.addresses.map((addr) => {
-                        const isSelected = selectedAddressId === addr._id;
-                        return (
-                          <div
-                            key={addr._id}
-                            onClick={() => handleSelectSavedAddress(addr)}
-                            className={`chk-saved-address-card ${isSelected ? 'selected' : ''}`}
-                          >
-                            <div>
-                              <div className="chk-saved-card-top">
-                                <span className="chk-saved-card-label">
-                                  {addr.label || 'Home'}
-                                </span>
-                                {addr.isDefault && (
-                                  <span className="chk-saved-badge-default">Default</span>
-                                )}
-                              </div>
-                              <p className="chk-saved-card-body">
-                                <strong className="chk-saved-card-recipient">
-                                  {addr.recipientName || `${user.firstName || ''} ${user.lastName || ''}`.trim()}
-                                </strong><br />
-                                {addr.address}<br />
-                                <span className="chk-saved-card-loc">
-                                  {getFlag(addr.country)} {addr.country === 'Kenya'
-                                    ? `${addr.town ? addr.town + ', ' : ''}${addr.county || ''}`
-                                    : `${addr.city ? addr.city + ', ' : ''}${addr.county ? addr.county + ' ' : ''}${addr.country || ''}`}
-                                </span>
-                              </p>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
+            {/* Field 1: Phone number (+254 prefilled) + Unticked Consent Checkbox */}
+            <div className="chk-field-group">
+              <label htmlFor="chk-phone" className="chk-label">
+                M-Pesa Phone Number <span className="chk-req">*</span>
+              </label>
+              <input
+                id="chk-phone"
+                name="phone"
+                type="tel"
+                inputMode="tel"
+                autoComplete="tel"
+                disabled={isFormLocked}
+                className={`chk-input ${touched.phone && fieldErrors.phone ? 'has-error' : ''}`}
+                value={form.phone}
+                onChange={(e) => handleFieldChange('phone', normalizePhoneInput(e.target.value))}
+                onBlur={() => handleFieldBlur('phone')}
+                placeholder="+254 712 345 678"
+                aria-invalid={Boolean(touched.phone && fieldErrors.phone)}
+                aria-describedby={touched.phone && fieldErrors.phone ? 'chk-phone-error' : 'chk-phone-hint'}
+              />
+              <span id="chk-phone-hint" className="chk-field-hint">
+                We will send the M-Pesa payment prompt to this number.
+              </span>
+              {touched.phone && fieldErrors.phone && (
+                <p id="chk-phone-error" className="chk-error-msg" role="alert">
+                  {fieldErrors.phone}
+                </p>
+              )}
+            </div>
+
+            {/* Field 2: Full name (single field) */}
+            <div className="chk-field-group">
+              <label htmlFor="chk-name" className="chk-label">
+                Full Name <span className="chk-req">*</span>
+              </label>
+              <input
+                id="chk-name"
+                name="name"
+                type="text"
+                autoComplete="name"
+                disabled={isFormLocked}
+                className={`chk-input ${touched.name && fieldErrors.name ? 'has-error' : ''}`}
+                value={form.name}
+                onChange={(e) => handleFieldChange('name', e.target.value)}
+                onBlur={() => handleFieldBlur('name')}
+                placeholder="e.g. Wanjiku Kamau"
+                aria-invalid={Boolean(touched.name && fieldErrors.name)}
+                aria-describedby={touched.name && fieldErrors.name ? 'chk-name-error' : undefined}
+              />
+              {touched.name && fieldErrors.name && (
+                <p id="chk-name-error" className="chk-error-msg" role="alert">
+                  {fieldErrors.name}
+                </p>
+              )}
+            </div>
+
+            {/* Field 3: Email Address (Required for official receipt & tracking ID) */}
+            <div className="chk-field-group">
+              <label htmlFor="chk-email" className="chk-label">
+                Email Address <span className="chk-req">*</span>
+              </label>
+              <input
+                id="chk-email"
+                name="email"
+                type="email"
+                autoComplete="email"
+                disabled={isFormLocked}
+                className={`chk-input ${touched.email && fieldErrors.email ? 'has-error' : ''}`}
+                value={form.email}
+                onChange={(e) => handleFieldChange('email', e.target.value)}
+                onBlur={() => handleFieldBlur('email')}
+                placeholder="e.g. name@example.com"
+                aria-invalid={Boolean(touched.email && fieldErrors.email)}
+                aria-describedby={touched.email && fieldErrors.email ? 'chk-email-error' : 'chk-email-hint'}
+              />
+              <span id="chk-email-hint" className="chk-field-hint">
+                We will email your official tax receipt and courier tracking ID here.
+              </span>
+              {touched.email && fieldErrors.email && (
+                <p id="chk-email-error" className="chk-error-msg" role="alert">
+                  {fieldErrors.email}
+                </p>
+              )}
+            </div>
+
+            {/* Field 4: County (all 47) and Area/Town */}
+            <div className="chk-two-col-fields">
+              <div className="chk-field-group">
+                <label htmlFor="chk-county" className="chk-label">
+                  County <span className="chk-req">*</span>
+                </label>
+                <select
+                  id="chk-county"
+                  name="county"
+                  disabled={isFormLocked}
+                  className={`chk-input chk-select ${touched.county && fieldErrors.county ? 'has-error' : ''}`}
+                  value={form.county}
+                  onChange={(e) => handleFieldChange('county', e.target.value)}
+                  onBlur={() => handleFieldBlur('county')}
+                  aria-invalid={Boolean(touched.county && fieldErrors.county)}
+                  aria-describedby={touched.county && fieldErrors.county ? 'chk-county-error' : undefined}
+                >
+                  <option value="">Select county (47 counties)</option>
+                  {KENYAN_COUNTIES.map((c) => {
+                    const feeVal = countyPriceMap[c.toLowerCase()];
+                    return (
+                      <option key={c} value={c}>
+                        {c}{feeVal !== undefined ? ` — KES ${Number(feeVal).toLocaleString()}` : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+                {touched.county && fieldErrors.county && (
+                  <p id="chk-county-error" className="chk-error-msg" role="alert">
+                    {fieldErrors.county}
+                  </p>
                 )}
+              </div>
 
-                <div className="chk-form-grid">
-                  <div className="chk-form-row">
-                    <div className="chk-input-group">
-                      <label className="chk-label">First Name *</label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Kipchumba"
-                        value={shippingInfo.firstName}
-                        onChange={(e) => handleInputChange('firstName', e.target.value)}
-                        className={`chk-input ${errors.firstName ? 'has-error' : ''}`}
-                      />
-                      {errors.firstName && <span className="chk-error-text">{errors.firstName}</span>}
+              <div className="chk-field-group">
+                <label htmlFor="chk-town" className="chk-label">
+                  Area / Town <span className="chk-req">*</span>
+                </label>
+                <select
+                  id="chk-town"
+                  name="town"
+                  disabled={isFormLocked || !form.county}
+                  className={`chk-input chk-select ${touched.town && fieldErrors.town ? 'has-error' : ''}`}
+                  value={form.town}
+                  onChange={(e) => handleFieldChange('town', e.target.value)}
+                  onBlur={() => handleFieldBlur('town')}
+                  aria-invalid={Boolean(touched.town && fieldErrors.town)}
+                  aria-describedby={touched.town && fieldErrors.town ? 'chk-town-error' : undefined}
+                >
+                  <option value="">{form.county ? 'Select area / town' : 'Choose a county first'}</option>
+                  {availableTowns.map((t) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
+                </select>
+                {touched.town && fieldErrors.town && (
+                  <p id="chk-town-error" className="chk-error-msg" role="alert">
+                    {fieldErrors.town}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Field 5: Delivery address or landmark (single field) */}
+            <div className="chk-field-group">
+              <label htmlFor="chk-address" className="chk-label">
+                Delivery Address or Landmark <span className="chk-req">*</span>
+              </label>
+              <input
+                id="chk-address"
+                name="address"
+                type="text"
+                autoComplete="street-address"
+                disabled={isFormLocked}
+                className={`chk-input ${touched.address && fieldErrors.address ? 'has-error' : ''}`}
+                value={form.address}
+                onChange={(e) => handleFieldChange('address', e.target.value)}
+                onBlur={() => handleFieldBlur('address')}
+                placeholder="Building, floor, landmark"
+                aria-invalid={Boolean(touched.address && fieldErrors.address)}
+                aria-describedby={touched.address && fieldErrors.address ? 'chk-address-error' : undefined}
+              />
+              {touched.address && fieldErrors.address && (
+                <p id="chk-address-error" className="chk-error-msg" role="alert">
+                  {fieldErrors.address}
+                </p>
+              )}
+            </div>
+          </section>
+
+          {/* RIGHT COLUMN: Order Summary & Pay Action */}
+          <aside className="chk-card-panel chk-summary-column" aria-label="Order summary and payment">
+            <h2 className="chk-panel-title" style={{ marginBottom: '1rem' }}>Order Summary</h2>
+
+            {/* Cart Items List */}
+            <div className="chk-items-list">
+              {cart.map((item, idx) => {
+                const qty = Number(item.quantity) || 1;
+                const lineTotal = (Number(item.price) || 0) * qty;
+                const isOos = isProductOutOfStock(item);
+                return (
+                  <div key={`${item.productId || item._id || idx}-${item.size || 'std'}`} className="chk-item-row">
+                    <div className="chk-item-meta">
+                      <div className="chk-item-name">{item.name}</div>
+                      <div className="chk-item-sub">
+                        {item.size || '250g'}{item.grind ? ` • ${item.grind}` : ''} • Qty {qty}
+                      </div>
+                      {isOos && (
+                        <div className="chk-error-msg" role="alert">
+                          {item.name} is out of stock.
+                        </div>
+                      )}
                     </div>
-
-                    <div className="chk-input-group">
-                      <label className="chk-label">Last Name *</label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Langat"
-                        value={shippingInfo.lastName}
-                        onChange={(e) => handleInputChange('lastName', e.target.value)}
-                        className={`chk-input ${errors.lastName ? 'has-error' : ''}`}
-                      />
-                      {errors.lastName && <span className="chk-error-text">{errors.lastName}</span>}
+                    <div className="chk-item-price">
+                      KES {lineTotal.toLocaleString()}
                     </div>
                   </div>
+                );
+              })}
+            </div>
 
-                  <div className="chk-input-group">
-                    <label className="chk-label">Notification Email *</label>
+            {/* Promo code collapsed behind "Have a promo code?" link */}
+            <div className="chk-promo-collapse">
+              {!showPromoInput ? (
+                <button
+                  type="button"
+                  className="chk-promo-toggle-link"
+                  onClick={() => setShowPromoInput(true)}
+                  disabled={isFormLocked}
+                >
+                  Have a promo code?
+                </button>
+              ) : (
+                <div className="chk-promo-box">
+                  <label htmlFor="chk-promo-input" className="chk-label" style={{ fontSize: '0.8rem' }}>
+                    Promo Code
+                  </label>
+                  <div className="chk-promo-row">
                     <input
-                      type="email"
-                      placeholder="hello@example.com"
-                      value={shippingInfo.email}
-                      onChange={(e) => handleInputChange('email', e.target.value)}
-                      className={`chk-input ${errors.email ? 'has-error' : ''}`}
+                      id="chk-promo-input"
+                      type="text"
+                      disabled={isFormLocked}
+                      className="chk-input"
+                      value={promoCodeInput}
+                      onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+                      placeholder="Enter promo code"
                     />
-                    {errors.email && <span className="chk-error-text">{errors.email}</span>}
+                    <button
+                      type="button"
+                      className="chk-promo-apply-btn"
+                      onClick={handleApplyPromo}
+                      disabled={isFormLocked}
+                    >
+                      Apply
+                    </button>
                   </div>
+                  {promoFeedback && (
+                    <p
+                      className={promoFeedback.valid ? 'chk-promo-msg valid' : 'chk-promo-msg invalid'}
+                      role="status"
+                    >
+                      {promoFeedback.message}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
 
-                  <div className="chk-input-group" ref={countryDropdownRef} style={{ position: 'relative' }}>
-                    <label className="chk-label" htmlFor="checkout-country-search-input">Country / Territory *</label>
+            {/* Totals Breakdown */}
+            <div className="chk-totals-block">
+              <div className="chk-summary-line">
+                <span>Items total</span>
+                <strong>KES {(pricing.itemsTotal ?? localItemsTotal).toLocaleString()}</strong>
+              </div>
 
-                    {/* Integrated Country Search & Select Combobox */}
-                    <div className={`chk-country-input-wrap ${isCountryDropdownOpen ? 'focused' : ''}`}>
-                      <span className="chk-country-input-flag" aria-hidden="true">
-                        {selectedCountryObj?.flag || getFlag(selectedCountryName)}
+              {pricing.discount > 0 && (
+                <div className="chk-summary-line discount">
+                  <span>Discount {appliedPromoCode ? `(${appliedPromoCode})` : ''}</span>
+                  <strong>- KES {pricing.discount.toLocaleString()}</strong>
+                </div>
+              )}
+
+              <div className="chk-summary-line">
+                <span>Delivery</span>
+                {pricing.deliveryFee === null ? (
+                  <span className="chk-delivery-pending">Choose a county to see the cost</span>
+                ) : pricing.deliveryFee === 0 ? (
+                  <strong style={{ color: '#10B981' }}>FREE</strong>
+                ) : (
+                  <strong>KES {pricing.deliveryFee.toLocaleString()}</strong>
+                )}
+              </div>
+
+              {pricing.freeDeliveryThreshold && remainingForFreeDelivery > 0 && (
+                <div className="chk-free-delivery-hint">
+                  Add KES {remainingForFreeDelivery.toLocaleString()} more for free delivery.
+                </div>
+              )}
+
+              <div className="chk-summary-total-line">
+                <span>Total</span>
+                <strong>
+                  {pricing.total === null && !activeOrder?.total
+                    ? 'Choose a county to see the cost'
+                    : `KES ${Number(effectiveDisplayAmount || 0).toLocaleString()}`}
+                </strong>
+              </div>
+            </div>
+
+            {/* Payment Method Selector (M-Pesa Express vs DTB Paybill) */}
+            <div className="chk-payment-method-selector" style={{ margin: '0 0 1rem', textAlign: 'left' }}>
+              <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#1E293B', marginBottom: '0.45rem' }}>
+                Select Payment Channel:
+              </div>
+              <div className="chk-payment-method-grid">
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={switchToStk}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      switchToStk();
+                    }
+                  }}
+                  style={{
+                    padding: '0.75rem',
+                    borderRadius: '10px',
+                    border: `2px solid ${paymentMethodChoice === 'stk' ? '#F59E0B' : '#E2E8F0'}`,
+                    background: paymentMethodChoice === 'stk' ? '#FFFBEB' : '#FFFFFF',
+                    cursor: 'pointer',
+                    transition: 'all 0.2s ease'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2px' }}>
+                    <strong style={{ fontSize: '0.82rem', color: '#0F172A' }}>M-Pesa Express</strong>
+                    {paymentMethodChoice === 'stk' && <span style={{ color: '#F59E0B', fontSize: '0.85rem', fontWeight: 900 }}>✓</span>}
+                  </div>
+                  <div style={{ fontSize: '0.72rem', color: '#64748B' }}>Instant PIN prompt on phone</div>
+                </div>
+
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={switchToDtbPaybill}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      switchToDtbPaybill();
+                    }
+                  }}
+                  style={{
+                    padding: '0.75rem',
+                    borderRadius: '10px',
+                    border: `2px solid ${paymentMethodChoice === 'dtb_paybill' ? '#F59E0B' : '#E2E8F0'}`,
+                    background: paymentMethodChoice === 'dtb_paybill' ? '#FFFBEB' : '#FFFFFF',
+                    cursor: 'pointer',
+                    transition: 'all 0.2s ease'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2px' }}>
+                    <strong style={{ fontSize: '0.82rem', color: '#0F172A' }}>DTB Paybill</strong>
+                    {paymentMethodChoice === 'dtb_paybill' && <span style={{ color: '#F59E0B', fontSize: '0.85rem', fontWeight: 900 }}>✓</span>}
+                  </div>
+                  <div style={{ fontSize: '0.72rem', color: '#64748B' }}>Paybill 516600 (Manual code)</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Reconnecting banner on poll error or offline state */}
+            {pollReconnecting && paymentState !== 'connection_lost' && (
+              <div className="chk-alert-banner warning" role="status" style={{ marginBottom: '0.75rem' }}>
+                <FaExclamationTriangle />
+                <span>Connection problem. Your payment may still be processing. Reconnecting...</span>
+              </div>
+            )}
+
+            {/* Payment Action or Inline Waiting State */}
+            <div aria-live="polite" aria-atomic="true">
+              {paymentState === 'idle' || paymentState === 'submitting' ? (
+                <>
+                  <button
+                    type="submit"
+                    className="chk-gold-pay-btn"
+                    disabled={!isFormValid || calculatingTotals || paymentState === 'submitting'}
+                  >
+                    {paymentState === 'submitting' ? (
+                      <span>{paymentMethodChoice === 'dtb_paybill' ? 'Initializing DTB Paybill order...' : 'Sending M-Pesa prompt...'}</span>
+                    ) : (
+                      <span>
+                        {paymentMethodChoice === 'dtb_paybill'
+                          ? `Proceed to DTB Paybill${pricing.total !== null ? ` (KES ${pricing.total.toLocaleString()})` : ''}`
+                          : `Pay with M-Pesa${pricing.total !== null ? ` (KES ${pricing.total.toLocaleString()})` : ''}`}
                       </span>
-                      <input
-                        id="checkout-country-search-input"
-                        ref={countryInputRef}
-                        type="text"
-                        role="combobox"
-                        aria-autocomplete="list"
-                        aria-expanded={isCountryDropdownOpen}
-                        autoComplete="off"
-                        value={isSearchingCountry ? countrySearchText : `${selectedCountryName}${selectedCountryObj?.dialCode ? ` (${selectedCountryObj.dialCode})` : ''}`}
-                        placeholder={isSearchingCountry ? "Search country, code, or dial code..." : "Select Country / Territory..."}
-                        onFocus={handleOpenCountryDropdown}
-                        onClick={() => {
-                          if (!isCountryDropdownOpen) handleOpenCountryDropdown();
-                        }}
-                        onChange={(e) => {
-                          if (!isSearchingCountry) setIsSearchingCountry(true);
-                          setCountrySearchText(e.target.value);
-                          if (!isCountryDropdownOpen) setIsCountryDropdownOpen(true);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape') {
-                            handleCloseCountryDropdown();
-                            countryInputRef.current?.blur();
-                          } else if (e.key === 'Enter') {
-                            e.preventDefault();
-                            if (filteredCountries.length > 0) {
-                              const first = filteredCountries[0];
-                              handleSelectCountry(typeof first === 'string' ? first : first.name);
-                              countryInputRef.current?.blur();
-                            }
-                          } else if (e.key === 'ArrowDown') {
-                            if (!isCountryDropdownOpen) handleOpenCountryDropdown();
-                          }
-                        }}
-                        className="chk-input chk-country-combobox-input"
-                      />
-                      <div className="chk-country-input-actions">
-                        {isSearchingCountry && countrySearchText && (
-                          <button
-                            type="button"
-                            className="chk-country-clear-btn"
-                            onClick={() => {
-                              setCountrySearchText('');
-                              countryInputRef.current?.focus();
-                            }}
-                            aria-label="Clear country search"
-                          >
-                            <FaTimes />
-                          </button>
-                        )}
+                    )}
+                  </button>
+                  {paymentMethodChoice === 'dtb_paybill' && (
+                    <div style={{ fontSize: '0.73rem', color: '#64748B', textAlign: 'center', marginTop: '0.45rem' }}>
+                      💡 Click above to reserve stock and receive your Diamond Trust Bank Paybill details.
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className={`chk-waiting-card state-${paymentState}`} role="status">
+                  {/* DTB Paybill Entry State */}
+                  {paymentState === 'dtb_paybill' && (
+                    <>
+                      <h3 className="chk-waiting-title">Diamond Trust Bank (DTB) Paybill</h3>
+                      <p className="chk-waiting-desc">
+                        {paymentMessage || 'Complete your transfer via M-Pesa Paybill 516600, then enter your confirmation code below.'}
+                      </p>
+                      {activeOrder?.orderNumber && (
+                        <p className="chk-waiting-order-ref" style={{ marginBottom: '0.75rem' }}>
+                          Order #{activeOrder.orderNumber}
+                        </p>
+                      )}
+                      {renderDtbPaybillCard()}
+                      <div style={{ marginTop: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.6rem', alignItems: 'center' }}>
                         <button
                           type="button"
-                          className="chk-country-toggle-btn"
-                          onClick={() => {
-                            if (isCountryDropdownOpen) {
-                              handleCloseCountryDropdown();
-                            } else {
-                              handleOpenCountryDropdown();
-                              countryInputRef.current?.focus();
-                            }
-                          }}
-                          tabIndex={-1}
-                          aria-label="Toggle country list"
+                          className="chk-promo-toggle-link"
+                          style={{ fontSize: '0.82rem' }}
+                          onClick={switchToStk}
                         >
-                          <FaChevronDown className={`chk-country-trigger-arrow ${isCountryDropdownOpen ? 'rotated' : ''}`} />
+                          &larr; Switch to instant M-Pesa phone prompt instead
+                        </button>
+                        <button
+                          type="button"
+                          className="chk-cancel-payment-btn"
+                          onClick={handleCancelPayment}
+                        >
+                          Cancel
                         </button>
                       </div>
-                    </div>
+                    </>
+                  )}
 
-                    {/* Popover List Showing All Countries (Filtered live as user types) */}
-                    {isCountryDropdownOpen && (
-                      <div className="chk-country-dropdown-popover">
-                        <div className="chk-country-popover-header">
-                          <span>{countrySearchText ? `${filteredCountries.length} matching countries` : `All Supported Countries & Territories (${allCountries.length})`}</span>
-                        </div>
-                        <div className="chk-country-options-list" role="listbox">
-                          {filteredCountries.length > 0 ? (
-                            filteredCountries.map((c, idx) => {
-                              const cName = typeof c === 'string' ? c : c.name;
-                              const cCode = typeof c === 'object' ? (c.code || c.name) : c;
-                              const cFlag = typeof c === 'object' && c.flag ? c.flag : getFlag(cName);
-                              const cDial = typeof c === 'object' && c.dialCode ? c.dialCode : '';
-                              const isSelected = cName.toLowerCase() === selectedCountryName.toLowerCase();
+                  {/* 1. Connection lost on Pay request: hide Pay button, never create a second push */}
+                  {paymentState === 'connection_lost' && (
+                    <>
+                      <div className="chk-waiting-spinner" aria-hidden="true" />
+                      <h3 className="chk-waiting-title">Connection problem</h3>
+                      <p className="chk-waiting-desc">
+                        Connection problem. Your payment may still be processing. Reconnecting...
+                      </p>
+                      {activeOrder?.orderNumber && (
+                        <p className="chk-waiting-order-ref">Order #{activeOrder.orderNumber}</p>
+                      )}
+                      <div style={{ marginTop: '0.75rem', textAlign: 'center' }}>
+                        <button
+                          type="button"
+                          className="chk-cancel-payment-btn"
+                          onClick={handleCancelPayment}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </>
+                  )}
 
-                              return (
-                                <div
-                                  key={`${cCode}-${idx}`}
-                                  role="option"
-                                  aria-selected={isSelected}
-                                  className={`chk-country-option-item ${isSelected ? 'selected' : ''}`}
-                                  onMouseDown={(e) => {
-                                    e.preventDefault();
-                                    handleSelectCountry(cName);
-                                  }}
-                                >
-                                  <div className="chk-country-option-info">
-                                    <span className="chk-country-option-flag">{cFlag}</span>
-                                    <span className="chk-country-option-name">{cName}</span>
-                                    {cDial && <span className="chk-country-option-dial">({cDial})</span>}
-                                  </div>
-                                  {isSelected && <FaCheck className="chk-country-option-check" />}
-                                </div>
-                              );
-                            })
-                          ) : (
-                            <div className="chk-country-options-empty">
-                              No countries found matching "{countrySearchText}"
-                            </div>
-                          )}
+                  {/* 2. Normal waiting state */}
+                  {paymentState === 'waiting' && (
+                    <>
+                      <div className="chk-waiting-spinner" aria-hidden="true" />
+                      <h3 className="chk-waiting-title">Check your phone for the M-Pesa prompt</h3>
+                      <p className="chk-waiting-desc" style={{ fontWeight: 700, color: 'var(--chk-text-main)' }}>
+                        Look for a prompt from {businessDisplayName} for KES {Number(effectiveDisplayAmount || 0).toLocaleString()}.
+                      </p>
+                      {paymentMessage &&
+                        !paymentMessage.toLowerCase().includes('paybill') &&
+                        !paymentMessage.toLowerCase().includes('confirmation code') &&
+                        !paymentMessage.toLowerCase().includes('transfer') && (
+                          <p className="chk-waiting-desc">{paymentMessage}</p>
+                        )}
+                      {activeOrder?.orderNumber && (
+                        <p className="chk-waiting-order-ref">Order #{activeOrder.orderNumber}</p>
+                      )}
+                      <div style={{ marginTop: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.6rem', alignItems: 'center' }}>
+                        <button
+                          type="button"
+                          className="chk-gold-pay-btn"
+                          style={{ padding: '0.65rem 1rem', fontSize: '0.84rem' }}
+                          onClick={() => activeOrder && pollStatusOnce(activeOrder)}
+                        >
+                          I entered my PIN — Check payment status
+                        </button>
+
+                        <button
+                          type="button"
+                          className="chk-promo-toggle-link"
+                          style={{ fontSize: '0.82rem', color: '#B45309' }}
+                          onClick={() => {
+                            setPaymentMessage('');
+                            setPaymentState('dtb_paybill');
+                          }}
+                        >
+                          Didn't get the prompt? Pay via DTB Paybill (516600) instead &rarr;
+                        </button>
+
+                        <button
+                          type="button"
+                          className="chk-cancel-payment-btn"
+                          onClick={handleCancelPayment}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  {/* 3. PHONE_BUSY state with countdown on Try again button */}
+                  {paymentState === 'phone_busy' && (
+                    <>
+                      <h3 className="chk-waiting-title">Another M-Pesa request is in progress</h3>
+                      <p className="chk-waiting-desc">
+                        Your phone has another M-Pesa request in progress. Finish or cancel it, then tap Try again.
+                      </p>
+                      <div className="chk-waiting-actions" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                        <button
+                          type="button"
+                          className="chk-gold-pay-btn"
+                          disabled={retryCountdownSec > 0}
+                          onClick={() => activeOrder ? initiatePaymentForOrder(activeOrder, { isNewClick: true }) : handlePayWithMpesa(null, 'stk')}
+                        >
+                          <FaRedo size={12} />
+                          <span>
+                            {retryCountdownSec > 0
+                              ? `Try M-Pesa prompt again (${retryCountdownSec}s)`
+                              : 'Try M-Pesa prompt again'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={switchToDtbPaybill}
+                          style={{
+                            width: '100%',
+                            padding: '0.7rem',
+                            background: '#0F172A',
+                            color: '#FFFFFF',
+                            border: 'none',
+                            borderRadius: '10px',
+                            fontSize: '0.84rem',
+                            fontWeight: 700,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          Pay via DTB Paybill (516600) instead
+                        </button>
+                        <button
+                          type="button"
+                          className="chk-cancel-payment-btn"
+                          onClick={handleCancelPayment}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  {/* 4. Confirmed failure state (e.g. Request Cancelled by user) */}
+                  {paymentState === 'failed' && (
+                    <>
+                      <h3 className="chk-waiting-title">Payment not completed</h3>
+                      <p className="chk-waiting-desc">{paymentMessage}</p>
+                      <div className="chk-waiting-actions" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                        <button
+                          type="button"
+                          className="chk-gold-pay-btn"
+                          onClick={() => activeOrder ? initiatePaymentForOrder(activeOrder, { isNewClick: true }) : handlePayWithMpesa(null, 'stk')}
+                        >
+                          <FaRedo size={12} />
+                          <span>Try M-Pesa prompt again</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={switchToDtbPaybill}
+                          style={{
+                            width: '100%',
+                            padding: '0.75rem',
+                            background: '#0F172A',
+                            color: '#FFFFFF',
+                            border: 'none',
+                            borderRadius: '10px',
+                            fontSize: '0.86rem',
+                            fontWeight: 700,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          Pay via DTB Paybill (516600) instead
+                        </button>
+                        <button
+                          type="button"
+                          className="chk-cancel-payment-btn"
+                          onClick={handleCancelPayment}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  {/* 5. Unknown outcome state (canRetry only true after STK_RETRY_SAFE_WINDOW_MS) */}
+                  {paymentState === 'unknown' && (
+                    <>
+                      <div className="chk-waiting-spinner" aria-hidden="true" />
+                      <h3 className="chk-waiting-title">Confirming your M-Pesa payment</h3>
+                      <p className="chk-waiting-desc">{paymentMessage}</p>
+                      {activeOrder?.orderNumber && (
+                        <p className="chk-waiting-order-ref" style={{ marginBottom: '0.5rem' }}>
+                          Order #{activeOrder.orderNumber}
+                        </p>
+                      )}
+
+                      {canRetryPayment && (
+                        <>
+                          <div className="chk-alert-banner warning" style={{ textAlign: 'left', marginTop: '0.6rem', marginBottom: '0.6rem' }}>
+                            <FaExclamationTriangle />
+                            <span>
+                              {warningBanner || "If you received an M-Pesa confirmation SMS, don't pay again."}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="chk-gold-pay-btn"
+                            onClick={() => activeOrder && initiatePaymentForOrder(activeOrder, { isNewClick: true })}
+                          >
+                            <FaRedo size={12} />
+                            <span>Try again</span>
+                          </button>
+                        </>
+                      )}
+                    </>
+                  )}
+
+                  {/* 6. Review state (payment reported or under bank statement review) */}
+                  {paymentState === 'review' && (
+                    <div className="chk-review-reserved-box" style={{ textAlign: 'left', padding: '0.25rem 0' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.65rem' }}>
+                        <span style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          width: '26px',
+                          height: '26px',
+                          borderRadius: '50%',
+                          background: '#DCFCE7',
+                          color: '#166534',
+                          fontWeight: 800,
+                          fontSize: '0.9rem',
+                          flexShrink: 0
+                        }}>✓</span>
+                        <div>
+                          <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 800, color: '#0F172A' }}>
+                            Order #{activeOrder?.orderNumber} Placed & Reserved
+                          </h3>
+                          <span style={{ fontSize: '0.74rem', color: '#166534', fontWeight: 600 }}>
+                            Payment Under Bank Verification
+                          </span>
                         </div>
                       </div>
-                    )}
-                  </div>
 
-                  {shippingInfo.country?.toLowerCase() === 'kenya' ? (
-                    <>
-                      <div className="chk-form-row">
-                        <div className="chk-input-group" ref={countyDropdownRef} style={{ position: 'relative' }}>
-                          <label className="chk-label" htmlFor="checkout-county-search-input">County *</label>
+                      <p style={{ fontSize: '0.82rem', color: '#475569', lineHeight: 1.5, margin: '0 0 0.75rem' }}>
+                        Your freshly roasted coffee is reserved for 12 hours. Our finance team verifies DTB Paybill payments within 15–30 minutes against bank records. You'll receive an official receipt by email as soon as it's confirmed.
+                      </p>
 
-                          {/* Integrated County Search & Select Combobox */}
-                          <div className={`chk-country-input-wrap ${isCountyDropdownOpen ? 'focused' : ''} ${errors.county ? 'has-error' : ''}`}>
-                            <span className="chk-country-input-flag" aria-hidden="true">
-                              <FaMapMarkerAlt style={{ color: 'var(--chk-gold)', fontSize: '0.95rem' }} />
-                            </span>
+                      <div className="chk-alert-banner warning" style={{ textAlign: 'left', marginTop: '0.25rem', marginBottom: '0.85rem', fontSize: '0.78rem' }}>
+                        <FaExclamationTriangle />
+                        <span>If you already transferred via M-Pesa, please do not pay again.</span>
+                      </div>
+
+                      {/* Immediate Navigation Action for Customer */}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                        <Link
+                          to={`/track-order/${activeOrder?.orderNumber || activeOrder?.orderId || ''}${activeOrder?.accessToken ? `?token=${encodeURIComponent(activeOrder.accessToken)}` : ''}`}
+                          className="chk-gold-pay-btn"
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            textDecoration: 'none',
+                            padding: '0.8rem 1rem',
+                            fontSize: '0.9rem',
+                            fontWeight: 700
+                          }}
+                        >
+                          Track Order &amp; View Receipt →
+                        </Link>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Manual claim fallback only in unknown state */}
+                  {paymentState === 'unknown' && (
+                    <div style={{ marginTop: '0.85rem', paddingTop: '0.75rem', borderTop: '1px solid var(--chk-border)', textAlign: 'left' }}>
+                      {claimSubmitted ? (
+                        <p style={{ margin: 0, fontSize: '0.82rem', color: '#10B981', fontWeight: 700 }}>
+                          ✓ {claimFeedback?.message || 'Confirmation code submitted for admin statement review.'}
+                        </p>
+                      ) : !showClaimForm ? (
+                        <button
+                          type="button"
+                          className="chk-promo-toggle-link"
+                          style={{ padding: 0, minHeight: '36px', fontSize: '0.82rem' }}
+                          onClick={() => {
+                            setClaimOrderNumber(activeOrder?.orderNumber || '');
+                            setShowClaimForm(true);
+                          }}
+                        >
+                          I've paid but it isn't confirmed
+                        </button>
+                      ) : (
+                        <div className="chk-claim-form">
+                          <div style={{ fontSize: '0.82rem', fontWeight: 700, marginBottom: '0.45rem' }}>
+                            Submit M-Pesa Confirmation Code for Admin Review
+                          </div>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                            <label htmlFor="chk-claim-order" className="chk-label" style={{ fontSize: '0.76rem', marginBottom: 0 }}>
+                              Order Number
+                            </label>
                             <input
-                              id="checkout-county-search-input"
-                              ref={countyInputRef}
+                              id="chk-claim-order"
                               type="text"
-                              role="combobox"
-                              aria-autocomplete="list"
-                              aria-expanded={isCountyDropdownOpen}
-                              autoComplete="off"
-                              value={isSearchingCounty ? countySearchText : (shippingInfo.county || '')}
-                              placeholder={isSearchingCounty ? "Type to search county (e.g. Nairobi, Nakuru, Bomet)..." : "Select County (All 47 Counties)..."}
-                              onFocus={handleOpenCountyDropdown}
-                              onClick={() => {
-                                if (!isCountyDropdownOpen) handleOpenCountyDropdown();
-                              }}
-                              onChange={(e) => {
-                                if (!isSearchingCounty) setIsSearchingCounty(true);
-                                setCountySearchText(e.target.value);
-                                if (!isCountyDropdownOpen) setIsCountyDropdownOpen(true);
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Escape') {
-                                  handleCloseCountyDropdown();
-                                  countyInputRef.current?.blur();
-                                } else if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  if (filteredCounties.length > 0) {
-                                    handleSelectCounty(filteredCounties[0]);
-                                    countyInputRef.current?.blur();
-                                  }
-                                } else if (e.key === 'ArrowDown') {
-                                  if (!isCountyDropdownOpen) handleOpenCountyDropdown();
-                                }
-                              }}
-                              className={`chk-input chk-country-combobox-input ${errors.county ? 'has-error' : ''}`}
+                              className="chk-input"
+                              value={claimOrderNumber}
+                              onChange={(e) => setClaimOrderNumber(e.target.value.toUpperCase())}
+                              placeholder="e.g. RF-2026-000123"
                             />
-                            <div className="chk-country-input-actions">
-                              {isSearchingCounty && countySearchText && (
-                                <button
-                                  type="button"
-                                  className="chk-country-clear-btn"
-                                  onClick={() => {
-                                    setCountySearchText('');
-                                    countyInputRef.current?.focus();
-                                  }}
-                                  aria-label="Clear county search"
-                                >
-                                  <FaTimes />
-                                </button>
-                              )}
+                            <label htmlFor="chk-claim-code" className="chk-label" style={{ fontSize: '0.76rem', marginBottom: 0 }}>
+                              M-Pesa Confirmation Code
+                            </label>
+                            <input
+                              id="chk-claim-code"
+                              type="text"
+                              className="chk-input"
+                              value={claimMpesaCode}
+                              onChange={(e) => setClaimMpesaCode(e.target.value.toUpperCase())}
+                              placeholder="e.g. QKH7123456"
+                            />
+                            {claimFeedback?.message && (
+                              <p className={claimFeedback.error ? 'chk-error-msg' : 'chk-promo-msg valid'} style={{ margin: 0 }}>
+                                {claimFeedback.message}
+                              </p>
+                            )}
+                            <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.25rem' }}>
                               <button
                                 type="button"
-                                className="chk-country-toggle-btn"
-                                onClick={() => {
-                                  if (isCountyDropdownOpen) {
-                                    handleCloseCountyDropdown();
-                                  } else {
-                                    handleOpenCountyDropdown();
-                                    countyInputRef.current?.focus();
-                                  }
-                                }}
-                                tabIndex={-1}
-                                aria-label="Toggle county list"
+                                className="chk-promo-apply-btn"
+                                disabled={submittingClaim}
+                                onClick={handleSubmitManualClaim}
                               >
-                                <FaChevronDown className={`chk-country-trigger-arrow ${isCountyDropdownOpen ? 'rotated' : ''}`} />
+                                {submittingClaim ? 'Submitting...' : 'Submit for review'}
+                              </button>
+                              <button
+                                type="button"
+                                className="chk-promo-toggle-link"
+                                onClick={() => setShowClaimForm(false)}
+                              >
+                                Cancel
                               </button>
                             </div>
                           </div>
-
-                          {errors.county && <span className="chk-error-text">{errors.county}</span>}
-
-                          {/* Popover List Showing All Counties */}
-                          {isCountyDropdownOpen && (
-                            <div className="chk-country-dropdown-popover">
-                              <div className="chk-country-popover-header">
-                                <span>{countySearchText ? `${filteredCounties.length} matching counties` : `All 47 Kenyan Counties (${currentCountyList.length})`}</span>
-                              </div>
-                              <div className="chk-country-options-list" role="listbox">
-                                {filteredCounties.length > 0 ? (
-                                  filteredCounties.map((cName, idx) => {
-                                    const isSelected = cName.toLowerCase() === (shippingInfo.county || '').toLowerCase();
-                                    return (
-                                      <div
-                                        key={`county-${cName}-${idx}`}
-                                        role="option"
-                                        aria-selected={isSelected}
-                                        className={`chk-country-option-item ${isSelected ? 'selected' : ''}`}
-                                        onMouseDown={(e) => {
-                                          e.preventDefault();
-                                          handleSelectCounty(cName);
-                                        }}
-                                      >
-                                        <div className="chk-country-option-info">
-                                          <FaMapMarkerAlt style={{ color: isSelected ? 'var(--chk-gold)' : 'var(--chk-text-muted)', fontSize: '0.85rem' }} />
-                                          <span className="chk-country-option-name">{cName}</span>
-                                        </div>
-                                        {isSelected && <FaCheck className="chk-country-option-check" />}
-                                      </div>
-                                    );
-                                  })
-                                ) : (
-                                  <div className="chk-country-options-empty">
-                                    No counties found matching "{countySearchText}"
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          )}
                         </div>
+                      )}
+                    </div>
+                  )}
 
-                        <div className="chk-input-group">
-                          <label className="chk-label">Area / Town *</label>
-                          <select
-                            value={shippingInfo.town}
-                            onChange={(e) => handleInputChange('town', e.target.value)}
-                            className={`chk-input ${errors.town ? 'has-error' : ''}`}
-                            disabled={!shippingInfo.county}
-                          >
-                            <option value="">Select Nearest Center</option>
-                            {currentAvailableTowns.sort().map(city => <option key={city} value={city}>{city}</option>)}
-                            <option value="Other">Other</option>
-                          </select>
-                          {errors.town && <span className="chk-error-text">{errors.town}</span>}
-                        </div>
-                      </div>
-
-                      <div className="chk-input-group">
-                        <label className="chk-label">Nearest Landmark / Street *</label>
-                        <input
-                          type="text"
-                          placeholder="e.g. Opposite Total Petrol Station, Kimathi Street"
-                          value={shippingInfo.landmark}
-                          onChange={(e) => handleInputChange('landmark', e.target.value)}
-                          className={`chk-input ${errors.landmark ? 'has-error' : ''}`}
-                        />
-                        {errors.landmark && <span className="chk-error-text">{errors.landmark}</span>}
-                      </div>
-                    </>
-                  ) : (
+                  {paymentState === 'succeeded' && (
                     <>
-                      <div className="chk-form-row">
-                        <div className="chk-input-group">
-                          <label className="chk-label">{subdivisionType} {subdivisions.length > 0 ? '*' : '(Optional)'}</label>
-                          {subdivisions.length > 0 ? (
-                            <select
-                              value={shippingInfo.county}
-                              onChange={(e) => handleInputChange('county', e.target.value)}
-                              className={`chk-input ${errors.county ? 'has-error' : ''}`}
-                            >
-                              <option value="">Select {subdivisionType}</option>
-                              {subdivisions.map(sub => (
-                                <option key={sub} value={sub}>{sub}</option>
-                              ))}
-                              <option value="Other">Other / Not Listed</option>
-                            </select>
-                          ) : (
-                            <input
-                              type="text"
-                              placeholder="e.g. State, Province, or County"
-                              value={shippingInfo.county}
-                              onChange={(e) => handleInputChange('county', e.target.value)}
-                              className={`chk-input ${errors.county ? 'has-error' : ''}`}
-                            />
-                          )}
-                          {errors.county && <span className="chk-error-text">{errors.county}</span>}
-                        </div>
-
-                        <div className="chk-input-group">
-                          <label className="chk-label">City / Town *</label>
-                          <input
-                            type="text"
-                            placeholder="e.g. London, Toronto, Dubai, New York"
-                            value={shippingInfo.city}
-                            onChange={(e) => handleInputChange('city', e.target.value)}
-                            className={`chk-input ${errors.city ? 'has-error' : ''}`}
-                          />
-                          {errors.city && <span className="chk-error-text">{errors.city}</span>}
-                        </div>
-                      </div>
-
-                      <div className="chk-input-group">
-                        <label className="chk-label">Nearest Landmark / Neighborhood (Optional)</label>
-                        <input
-                          type="text"
-                          placeholder="e.g. Near Central Park / Near Main Metro Station"
-                          value={shippingInfo.landmark}
-                          onChange={(e) => handleInputChange('landmark', e.target.value)}
-                          className="chk-input"
-                        />
-                      </div>
+                      <h3 className="chk-waiting-title">Payment confirmed!</h3>
+                      <p className="chk-waiting-desc">{paymentMessage}</p>
                     </>
                   )}
-
-                  <div className="chk-input-group">
-                    <label className="chk-label">Specific Location (Building, Door/Flat No) *</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Kimathi House, 4th Floor, Suite 402"
-                      value={shippingInfo.address}
-                      onChange={(e) => handleInputChange('address', e.target.value)}
-                      className={`chk-input ${errors.address ? 'has-error' : ''}`}
-                    />
-                    {errors.address && <span className="chk-error-text">{errors.address}</span>}
-                  </div>
-
-                  <div className="chk-form-row">
-                    <div className="chk-input-group">
-                      <label className="chk-label">Posta / Zip Code (Optional)</label>
-                      <input
-                        type="text"
-                        placeholder="e.g. 00100"
-                        value={shippingInfo.postalCode}
-                        onChange={(e) => handleInputChange('postalCode', e.target.value)}
-                        className="chk-input"
-                      />
-                    </div>
-
-                    <div className="chk-input-group">
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <label className="chk-label" style={{ margin: 0 }}>Phone Number *</label>
-                        <span style={{ fontSize: '0.72rem', color: 'var(--chk-text-muted)' }}>
-                          {getDialCode(shippingInfo.country)}
-                        </span>
-                      </div>
-                      <input
-                        type="tel"
-                        placeholder={`e.g. ${getDialCode(shippingInfo.country)} 712 345 678`}
-                        value={shippingInfo.phone}
-                        onChange={(e) => handleInputChange('phone', e.target.value)}
-                        className={`chk-input ${errors.phone ? 'has-error' : ''}`}
-                      />
-                      {errors.phone && <span className="chk-error-text">{errors.phone}</span>}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="checkout-step-actions">
-                  <button
-                    type="button"
-                    className="btn-step-next"
-                    onClick={handleContinueToPayment}
-                  >
-                    Continue to Payment →
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* POST-ORDER: PAYBILL INSTRUCTIONS SCREEN */}
-            {createdPaybillOrder && (
-              <div className="paybill-instructions-screen animated-fade-in">
-                <div className="paybill-success-badge-icon" style={{ background: '#FEF3C7', color: '#D97706' }}>
-                  <FaClock />
-                </div>
-                
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: '#FEF3C7', color: '#92400E', padding: '6px 14px', borderRadius: '9999px', fontSize: '12px', fontWeight: 700, marginBottom: '14px' }}>
-                  <FaClock /> {reportSubmitted ? 'Payment Reported — Awaiting Verification' : 'Awaiting Payment Verification'}
-                </div>
-
-                <h2 className="paybill-screen-title">Order Reserved — Verification Required</h2>
-                <p className="paybill-screen-subtitle">
-                  Your highland beans are reserved for 24 hours. Your official order confirmation will be issued once your M-Pesa payment is verified.
-                </p>
-
-                {/* Prominent Reference Pill */}
-                <div style={{ display: 'flex', justifyContent: 'center', gap: '16px', flexWrap: 'wrap', marginBottom: '20px' }}>
-                  <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', padding: '10px 18px', borderRadius: '12px', textAlign: 'left' }}>
-                    <span style={{ display: 'block', fontSize: '11px', color: '#64748B', textTransform: 'uppercase', fontWeight: 700 }}>Reservation ID</span>
-                    <strong style={{ fontSize: '16px', color: '#0F172A', fontFamily: 'monospace' }}>#{createdPaybillOrder.orderNumber}</strong>
-                  </div>
-                  <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', padding: '10px 18px', borderRadius: '12px', textAlign: 'left' }}>
-                    <span style={{ display: 'block', fontSize: '11px', color: '#64748B', textTransform: 'uppercase', fontWeight: 700 }}>Total Due</span>
-                    <strong style={{ fontSize: '16px', color: '#EA580C', fontWeight: 800 }}>KES {displayTotal.toLocaleString()}</strong>
-                  </div>
-                </div>
-
-                {/* Switcher Bar: Pay via STK instead OR change method */}
-                <div className="paybill-switch-bar">
-                  <div className="paybill-switch-info">
-                    <span>⚡ <strong>Prefer automatic confirmation?</strong> Pay instantly via M-Pesa STK Prompt.</span>
-                  </div>
-                  <div className="paybill-switch-actions">
-                    <button
-                      type="button"
-                      className="paybill-stk-switch-btn"
-                      onClick={handlePayViaStkFromPaybill}
-                    >
-                      <FaMobileAlt /> Send STK Prompt to Phone
-                    </button>
-                    <button
-                      type="button"
-                      className="paybill-change-method-btn"
-                      onClick={handleCancelPaybillReservation}
-                    >
-                      ← Change Method
-                    </button>
-                  </div>
-                </div>
-
-                <div className="paybill-steps-card">
-                  <div className="paybill-steps-heading">
-                    <FaCheckCircle style={{ color: '#10B981', fontSize: '16px' }} />
-                    <span>Simple Lipa na M-Pesa Steps</span>
-                  </div>
-                  <div className="paybill-steps-list">
-                    <div className="paybill-step-item">
-                      <span className="paybill-step-num">1</span>
-                      <div>Open <strong>M-Pesa</strong> on your phone &rarr; Select <strong>Lipa na M-Pesa</strong> &rarr; <strong>Paybill</strong></div>
-                    </div>
-                    <div className="paybill-step-item">
-                      <span className="paybill-step-num">2</span>
-                      <div>
-                        Business Number (Paybill):
-                        <span className="paybill-step-val-badge">
-                          {paybillNumber}
-                          <button
-                            type="button"
-                            className="paybill-copy-btn"
-                            onClick={() => copyText(paybillNumber, 'paybill')}
-                            title="Copy Paybill Number"
-                          >
-                            {copiedField === 'paybill' ? <FaCheck style={{ color: '#10B981' }} /> : <FaCopy />}
-                          </button>
-                        </span>
-                        <div style={{ fontSize: '0.84rem', color: '#64748B', marginTop: '4px' }}>
-                          Paybill Name: <strong style={{ color: '#0F172A', fontWeight: 700 }}>Rerendet Farm</strong>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="paybill-step-item">
-                      <span className="paybill-step-num">3</span>
-                      <div>
-                        Account Number:
-                        <span className="paybill-step-val-badge">
-                          {paybillAccount}
-                          <button
-                            type="button"
-                            className="paybill-copy-btn"
-                            onClick={() => copyText(paybillAccount, 'paybillAcc')}
-                            title="Copy Account Number"
-                          >
-                            {copiedField === 'paybillAcc' ? <FaCheck style={{ color: '#10B981' }} /> : <FaCopy />}
-                          </button>
-                        </span>
-                        <div style={{ fontSize: '0.82rem', color: '#64748B', marginTop: '6px' }}>
-                          Reference / Order ID: <strong style={{ fontFamily: 'monospace', color: '#1E293B' }}>{createdPaybillOrder.orderNumber}</strong>
-                          <button
-                            type="button"
-                            className="paybill-copy-btn"
-                            style={{ marginLeft: '6px', padding: '2px 6px', fontSize: '0.75rem' }}
-                            onClick={() => copyText(createdPaybillOrder.orderNumber, 'orderNum')}
-                            title="Copy Order Number"
-                          >
-                            {copiedField === 'orderNum' ? <FaCheck style={{ color: '#10B981', fontSize: '10px' }} /> : <FaCopy style={{ fontSize: '10px' }} />}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="paybill-step-item">
-                      <span className="paybill-step-num">4</span>
-                      <div>
-                        Exact Amount:
-                        <span className="paybill-amount-badge">
-                          KES {displayTotal.toLocaleString()}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="paybill-step-item">
-                      <span className="paybill-step-num">5</span>
-                      <div>Enter your <strong>M-Pesa PIN</strong> and press Send to complete payment</div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Payment Reporting Section */}
-                {!reportSubmitted ? (
-                  <div style={{ margin: '20px 0', padding: '20px', background: '#F8FAFC', borderRadius: '16px', border: '1px solid #E2E8F0', textAlign: 'left' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                      <div>
-                        <h4 style={{ margin: '0 0 4px', fontSize: '15px', color: '#0F172A', fontWeight: 700 }}>Already made the payment?</h4>
-                        <p style={{ margin: 0, fontSize: '13px', color: '#64748B' }}>Submit your M-Pesa reference code to notify our finance team for fast verification.</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setShowReportForm(prev => !prev)}
-                        style={{ background: '#0F172A', color: '#FFFFFF', border: 'none', padding: '10px 18px', borderRadius: '10px', fontWeight: 700, fontSize: '13px', cursor: 'pointer' }}
-                      >
-                        {showReportForm ? 'Hide Form' : "I've made the payment"}
-                      </button>
-                    </div>
-
-                    {showReportForm && (
-                      <form onSubmit={handleReportPayment} style={{ marginTop: '16px', paddingTop: '16px', borderTop: '1px solid #E2E8F0' }}>
-                        <div style={{ marginBottom: '12px' }}>
-                          <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
-                            M-Pesa Confirmation Code <span style={{ color: '#EF4444' }}>*</span>
-                          </label>
-                          <input
-                            type="text"
-                            placeholder="e.g. QKH7123456"
-                            value={reportMpesaCode}
-                            onChange={e => setReportMpesaCode(e.target.value.toUpperCase())}
-                            required
-                            style={{ width: '100%', padding: '10px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '14px', fontFamily: 'monospace' }}
-                          />
-                        </div>
-                        <div style={{ marginBottom: '14px' }}>
-                          <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
-                            Notes / Sender Details (Optional)
-                          </label>
-                          <input
-                            type="text"
-                            placeholder="e.g. Sent from Safaricom number 07..."
-                            value={reportNotes}
-                            onChange={e => setReportNotes(e.target.value)}
-                            style={{ width: '100%', padding: '10px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '14px' }}
-                          />
-                        </div>
-                        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                          <button
-                            type="submit"
-                            disabled={submittingReport}
-                            style={{ background: '#10B981', color: '#FFFFFF', border: 'none', padding: '10px 22px', borderRadius: '10px', fontWeight: 700, fontSize: '13.5px', cursor: 'pointer' }}
-                          >
-                            {submittingReport ? 'Submitting Report...' : 'Submit Payment Report'}
-                          </button>
-                          <span style={{ fontSize: '12px', color: '#64748B' }}>
-                            🔒 Payments are verified against bank records before orders are fulfilled.
-                          </span>
-                        </div>
-                      </form>
-                    )}
-                  </div>
-                ) : (
-                  <div style={{ margin: '20px 0', padding: '16px 20px', background: '#F0FDF4', borderRadius: '14px', border: '1px solid #BBF7D0', textAlign: 'left' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <FaCheckCircle style={{ color: '#16A34A', fontSize: '20px' }} />
-                      <div>
-                        <strong style={{ color: '#166534', fontSize: '14px', display: 'block' }}>Payment Reported — Awaiting Verification</strong>
-                        <span style={{ color: '#334155', fontSize: '12.5px' }}>
-                          Our team has received your notification ({reportMpesaCode || 'M-Pesa transfer'}). We are checking this against our bank statement and will issue your official receipt promptly.
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* WhatsApp Support Button (Optional) */}
-                <div style={{ margin: '14px 0' }}>
-                  <a
-                    href={`https://wa.me/${whatsappNumber}?text=${encodeURIComponent(
-                      `Hello Rerendet Coffee, I have placed Order #${createdPaybillOrder.orderNumber} for KES ${displayTotal.toLocaleString()}. Customer: ${createdPaybillOrder.shippingAddress?.firstName || user?.firstName || 'Customer'}. Please guide me on payment verification.`
-                    )}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="paybill-whatsapp-btn"
-                  >
-                    <FaWhatsapp style={{ fontSize: '18px' }} /> WhatsApp Support Concierge (Optional)
-                  </a>
-                </div>
-
-                <div className="paybill-notice-box">
-                  ⏳ <strong>Reservation Notice:</strong> Your fresh highland beans are reserved for <strong>{expiryHours} hours</strong>. Once your payment is verified, your order status changes to Confirmed and roasting begins.
-                </div>
-
-                <div className="paybill-actions-row">
-                  <Link to={`/track-order/${createdPaybillOrder._id || createdPaybillOrder.orderNumber}`} className="paybill-track-btn">
-                    Check Verification Status &rarr;
-                  </Link>
-                  <button
-                    type="button"
-                    className="paybill-cancel-link"
-                    onClick={handleCancelPaybillReservation}
-                  >
-                    ← Change Payment Method
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* STEP 2: PAYMENT OPTIONS */}
-            {!createdPaybillOrder && currentStep === 2 && (
-              <div className="checkout-step-content animated-fade-in">
-                <h2 className="checkout-section-title">Payment options</h2>
-
-                {/* Payment Option Cards Grid */}
-                <div className="payment-options-cards-grid">
-                  {/* Option 1: Lipa na M-Pesa STK Push (Till Prompt to Phone) */}
-                  {publicSettings?.payment?.paymentMethods?.mpesa !== false && (
-                    <div
-                      className={`payment-method-box ${paymentMethod === 'mpesa' ? 'selected' : ''}`}
-                      onClick={() => setPaymentMethod('mpesa')}
-                    >
-                      {paymentMethod === 'mpesa' && <div className="method-check-badge">✓</div>}
-                      <FaMobileAlt className="method-icon" style={{ color: '#16a34a' }} />
-                      <div className="method-text-col">
-                        <span className="method-name">M-PESA STK PUSH (TILL PROMPT)</span>
-                        <span className="method-desc" style={{ fontSize: '12px', color: '#64748b' }}>Instant prompt on your phone • Till: {tillName}</span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Option 2: Pay via Paybill (guided on WhatsApp) */}
-                  <div
-                    className={`payment-method-box ${paymentMethod === 'paybill' ? 'selected' : ''}`}
-                    onClick={() => setPaymentMethod('paybill')}
-                  >
-                    {paymentMethod === 'paybill' && <div className="method-check-badge">✓</div>}
-                    <FaWhatsapp className="method-icon" style={{ color: '#25D366' }} />
-                    <div className="method-text-col">
-                      <span className="method-name">M-PESA PAYBILL (MANUAL TRANSFER)</span>
-                      <span className="method-desc" style={{ fontSize: '12px', color: '#64748b' }}>Paybill: {paybillNumber} • Acc: {paybillAccount}</span>
-                    </div>
-                  </div>
-
-                  {/* Option 3: Cash on Delivery */}
-                  {publicSettings?.payment?.paymentMethods?.cashOnDelivery === true && (
-                    <div
-                      className={`payment-method-box ${paymentMethod === 'cod' ? 'selected' : ''}`}
-                      onClick={() => setPaymentMethod('cod')}
-                    >
-                      {paymentMethod === 'cod' && <div className="method-check-badge">✓</div>}
-                      <FaMoneyBillWave className="method-icon" style={{ color: '#d97706' }} />
-                      <div className="method-text-col">
-                        <span className="method-name">CASH ON DELIVERY</span>
-                        <span className="method-desc" style={{ fontSize: '12px', color: '#64748b' }}>Pay upon safe arrival</span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* ── Details for M-PESA STK PUSH (TILL NUMBER) ── */}
-                {paymentMethod === 'mpesa' && (
-                  <div className="chk-sleek-prompt-card animated-fade-in">
-                    <div className="chk-sleek-phone-row">
-                      <span className="chk-sleek-label">Prompt Phone:</span>
-                      <strong className="chk-sleek-phone">
-                        {useDifferentPhone && mpesaPhone ? mpesaPhone : (shippingInfo.phone || user?.phone || 'Your Phone')}
-                      </strong>
-                      <button
-                        type="button"
-                        className="chk-sleek-btn"
-                        onClick={() => setUseDifferentPhone(prev => !prev)}
-                      >
-                        {useDifferentPhone ? 'Use shipping number' : 'Change'}
-                      </button>
-                    </div>
-
-                    {useDifferentPhone && (
-                      <div className="chk-sleek-input-wrap">
-                        <input
-                          type="tel"
-                          className="chk-input"
-                          placeholder="e.g. 0712345678"
-                          value={mpesaPhone}
-                          onChange={(e) => setMpesaPhone(e.target.value)}
-                          autoFocus
-                        />
-                        {errors.mpesaPhone && <span className="chk-error-text">{errors.mpesaPhone}</span>}
-                      </div>
-                    )}
-
-                    <div className="chk-sleek-footer">
-                      <span>PIN prompt will appear on your phone upon clicking Place Order.</span>
-                      <span className="chk-sleek-badge">🔒 256-bit Daraja</span>
-                    </div>
-                  </div>
-                )}
-
-                {/* ── Details for PAY VIA PAYBILL ── */}
-                {paymentMethod === 'paybill' && (
-                  <div className="chk-sleek-prompt-card paybill animated-fade-in">
-                    <div className="chk-sleek-footer" style={{ borderTop: 'none', paddingTop: 0, marginTop: 0 }}>
-                      <span>Paybill details and Order ID will be displayed on the next screen. Stock reserved for 24h.</span>
-                    </div>
-                  </div>
-                )}
-
-                {/* ── Details for CASH ON DELIVERY ── */}
-                {paymentMethod === 'cod' && (
-                  <div className="payment-instruction-box animated-fade-in" style={{ marginTop: '16px' }}>
-                    <p>Pay upon safe arrival of your highland coffee bags (Cash, M-Pesa or local debit):</p>
-                    <label className="chk-checkbox-label">
-                      <input
-                        type="checkbox"
-                        checked={codConfirmed}
-                        onChange={(e) => setCodConfirmed(e.target.checked)}
-                      />
-                      <span>I authorize Rerendet to deliver my coffee order for payment on arrival (orders under KES 20,000).</span>
-                    </label>
-                    {errors.cod && <span className="chk-error-text">{errors.cod}</span>}
-                  </div>
-                )}
-
-                <div className="checkout-step-actions">
-                  <button
-                    type="button"
-                    className="btn-step-back"
-                    onClick={() => setCurrentStep(1)}
-                  >
-                    ← Back to Shipping
-                  </button>
-                </div>
-              </div>
-            )}
-
-          </div>
-
-          {/* ══════ RIGHT COLUMN: ORDER SUMMARY (Pixel-Perfect from Mockup) ══════ */}
-          <aside className="checkout-summary-column">
-            <div className="order-summary-box">
-              <h3 className="summary-title">{createdPaybillOrder ? 'Order Summary' : 'Order Summary'}</h3>
-
-              {/* Mini Cart Items Preview */}
-              {summaryItems.length > 0 && (
-                <div className="summary-mini-items">
-                  {summaryItems.map((item, idx) => (
-                    <div className="summary-mini-item" key={idx}>
-                      <img
-                        src={item.image || item.images?.[0]?.url || item.product?.images?.[0]?.url || '/default-product.jpg'}
-                        alt=""
-                        aria-hidden="true"
-                        className="mini-item-img"
-                      />
-                      <div className="mini-item-info">
-                        <p className="mini-item-name">{item.name || item.product?.name || 'Coffee'}</p>
-                        <p className="mini-item-meta">{item.size || 'Standard'} • Qty {item.quantity || 1}</p>
-                      </div>
-                      <span className="mini-item-price">KES {((item.price || 0) * (item.quantity || 1)).toLocaleString()}</span>
-                    </div>
-                  ))}
                 </div>
               )}
+            </div>
 
-              {/* Line Items matching mockup */}
-              <div className="summary-line-items">
-                <div className="summary-row">
-                  <span>Items Total</span>
-                  <span>KES {displaySubtotal.toLocaleString()}</span>
-                </div>
-
-                <div className="summary-row">
-                  <span>Shipping</span>
-                  <span>{calculatingShipping && !createdPaybillOrder ? 'Calculating...' : `KES ${displayShipping.toLocaleString()}`}</span>
-                </div>
-                {!createdPaybillOrder && deliveryEstimate && (
-                  <div style={{ fontSize: '0.74rem', color: '#10b981', display: 'flex', alignItems: 'center', gap: '5px', marginTop: '-4px', marginBottom: '8px' }}>
-                    <FaTruck /> {deliveryEstimate}
-                  </div>
-                )}
-
-                {displayDiscount > 0 && (
-                  <div className="summary-row discount">
-                    <span>Discount {createdPaybillOrder?.couponCode || couponData?.code ? `(${createdPaybillOrder?.couponCode || couponData?.code})` : ''}</span>
-                    <span>-KES {displayDiscount.toLocaleString()}</span>
-                  </div>
-                )}
-
-                {displayStoreCredit > 0 && (
-                  <div className="summary-row discount">
-                    <span>Store Credit</span>
-                    <span>-KES {displayStoreCredit.toLocaleString()}</span>
-                  </div>
-                )}
+            {/* Reassurance under the button, in one short block */}
+            <div className="chk-reassurance-block">
+              <div className="chk-reassurance-line">
+                <FaLock size={12} />
+                <strong>Secure checkout</strong>
               </div>
-
-              {/* Order Total matching mockup */}
-              <div className="summary-total-row">
-                <span>{createdPaybillOrder ? 'Total Due' : 'Order Total'}</span>
-                <span className="summary-total-amount">KES {displayTotal.toLocaleString()}</span>
-              </div>
-
-              {!createdPaybillOrder ? (
-                <>
-                  {/* Primary CTA Button: PAYMENT DETAILS (or PLACE ORDER) */}
-                  <button
-                    type="button"
-                    className="btn-checkout-primary"
-                    onClick={currentStep === 1 ? handleContinueToPayment : handlePlaceOrder}
-                    disabled={loading}
-                  >
-                    {loading ? (
-                      <><FaSync className="logo-spin" /> Processing...</>
-                    ) : currentStep === 1 ? (
-                      'PAYMENT DETAILS'
-                    ) : paymentMethod === 'mpesa' ? (
-                      `PAY VIA M-PESA STK (KES ${total.toLocaleString()})`
-                    ) : paymentMethod === 'paybill' ? (
-                      `PLACE ORDER & PAY VIA PAYBILL (KES ${total.toLocaleString()})`
-                    ) : (
-                      `PLACE ORDER (KES ${total.toLocaleString()})`
-                    )}
-                  </button>
-
-                  {/* Accepted payment methods */}
-                  <div className="accepted-cards-wrap">
-                    <div className="accepted-cards-label">Accepted payment:</div>
-                    <div className="accepted-cards-icons">
-                      {publicSettings?.payment?.paymentMethods?.mpesa !== false && (
-                        <>
-                          <span className="card-pill-logo mpesa">M-PESA TILL / STK</span>
-                          <span className="card-pill-logo mpesa">M-PESA PAYBILL</span>
-                        </>
-                      )}
-                      {publicSettings?.payment?.paymentMethods?.cashOnDelivery === true && (
-                        <span className="card-pill-logo generic">CASH ON DELIVERY</span>
-                      )}
-                      {publicSettings?.payment?.paymentMethods?.card === true && (
-                        <span className="card-pill-logo card">CARD (ONLINE)</span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* TLS Security Guarantee matching mockup */}
-                  <div className="tls-security-box">
-                    <FaLock className="tls-icon" />
-                    <p className="tls-text">
-                      256-bit encrypted checkout with TLS protection.
-                    </p>
-                  </div>
-
-                  {/* Store credit toggle if available */}
-                  {storeCreditAvailable > 0 && (
-                    <div className="store-credit-box" style={{ marginBottom: '1.25rem', padding: '0.85rem', background: 'var(--chk-card-selected-bg)', border: '1px dashed var(--chk-border-focus)', borderRadius: '10px' }}>
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.85rem' }}>
-                        <input
-                          type="checkbox"
-                          checked={applyStoreCredit}
-                          onChange={(e) => setApplyStoreCredit(e.target.checked)}
-                          style={{ accentColor: 'var(--chk-btn-bg)', cursor: 'pointer' }}
-                        />
-                        <div>
-                          <span style={{ fontWeight: '700', color: 'var(--chk-text-main)' }}>Apply Store Credit</span>
-                          <span style={{ display: 'block', fontSize: '0.75rem', color: 'var(--chk-text-muted)' }}>Balance: KES {storeCreditAvailable.toLocaleString()}</span>
-                        </div>
-                      </label>
-                    </div>
-                  )}
-
-                  {/* Discount Codes matching mockup */}
-                  <div className="discount-codes-section">
-                    <div className="discount-codes-title">DISCOUNT CODES:</div>
-                    <div className="discount-input-row">
-                      <input
-                        type="text"
-                        placeholder="Promo code here..."
-                        value={couponCode}
-                        onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
-                        className="discount-input"
-                        disabled={!!couponData || validatingCoupon}
-                      />
-                      <button
-                        type="button"
-                        className="btn-discount-apply"
-                        onClick={couponData ? () => { setCouponData(null); setCouponCode(''); } : handleValidateCoupon}
-                        disabled={validatingCoupon}
-                      >
-                        {validatingCoupon ? '...' : couponData ? 'RESET' : 'APPLY'}
-                      </button>
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: '1px solid #e2e8f0', textAlign: 'left' }}>
-                  {createdPaybillOrder.shippingAddress && (
-                    <div style={{ fontSize: '0.82rem', color: '#64748b', lineHeight: 1.5, marginBottom: '14px' }}>
-                      <strong style={{ color: '#0f172a', display: 'block', marginBottom: '4px' }}>
-                        📦 Delivery Address:
-                      </strong>
-                      <div>
-                        {createdPaybillOrder.shippingAddress.firstName} {createdPaybillOrder.shippingAddress.lastName}
-                      </div>
-                      <div>{createdPaybillOrder.shippingAddress.address}</div>
-                      <div>
-                        {createdPaybillOrder.shippingAddress.town ? `${createdPaybillOrder.shippingAddress.town}, ` : ''}
-                        {createdPaybillOrder.shippingAddress.county || createdPaybillOrder.shippingAddress.city || ''}
-                      </div>
-                      {createdPaybillOrder.shippingAddress.phone && (
-                        <div style={{ color: '#0f172a', fontWeight: 600, marginTop: '2px' }}>
-                          📞 {createdPaybillOrder.shippingAddress.phone}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '12px 14px', fontSize: '0.78rem', color: '#475569' }}>
-                    <span style={{ fontWeight: 700, color: '#0f172a', display: 'block', marginBottom: '2px' }}>
-                      ⚡ Instant Verification
-                    </span>
-                    Once you pay via Paybill, submit your M-Pesa reference code on the left for priority verification.
-                  </div>
-                </div>
+              {refundSummary && (
+                <p className="chk-reassurance-refund">{refundSummary}</p>
               )}
-
+              <div className="chk-reassurance-links">
+                <button
+                  type="button"
+                  onClick={() => setShowRefundModal(true)}
+                  className="chk-reassurance-link chk-reassurance-btn"
+                  title="View Returns & Refund Guarantee"
+                >
+                  Returns &amp; refund policy
+                </button>
+              </div>
             </div>
           </aside>
-
-        </div>
+        </form>
       </div>
-    </div>
+
+      {/* In-Checkout Returns & Refund Policy Popup */}
+      <RefundPolicyModal
+        isOpen={showRefundModal}
+        onClose={() => setShowRefundModal(false)}
+        publicSettings={publicSettings}
+      />
+    </main>
   );
 }
 

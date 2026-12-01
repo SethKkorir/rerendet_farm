@@ -34,11 +34,11 @@
 }
 
 [data-theme='dark'] .session-timeout-modal {
-    background: #2c180b;
-    border-color: rgba(216, 150, 78, 0.28);
+    background: #1E202A;
+    border-color: rgba(255, 255, 255, 0.12);
     box-shadow:
-        0 35px 80px -15px rgba(0, 0, 0, 0.8),
-        0 0 0 1px rgba(216, 150, 78, 0.2);
+        0 35px 80px -15px rgba(0, 0, 0, 0.9),
+        0 0 0 1px rgba(212, 163, 89, 0.2);
 }
 
 .session-timeout-modal.urgent {
@@ -215,8 +215,8 @@
 }
 
 [data-theme='dark'] .timeout-user-pill {
-    background: #1a0d03;
-    border-color: rgba(216, 150, 78, 0.22);
+    background: #1A1C24;
+    border-color: rgba(255, 255, 255, 0.12);
 }
 
 .timeout-user-avatar {
@@ -224,7 +224,7 @@
     height: 28px;
     border-radius: 50%;
     background: var(--color-primary, #D4AF37);
-    color: #1a0d03;
+    color: #15161D;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -303,9 +303,9 @@
 }
 
 [data-theme='dark'] .timeout-btn-primary {
-    background: #d8964e;
-    color: #1a0d03;
-    box-shadow: 0 6px 18px rgba(216, 150, 78, 0.35);
+    background: #D4A359;
+    color: #15161D;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
 }
 
 .timeout-btn-primary:hover {
@@ -382,9 +382,9 @@
 }
 
 [data-theme='dark'] .timeout-hint kbd {
-    background: #1a0d03;
-    color: #fffaf5;
-    border-color: rgba(216, 150, 78, 0.3);
+    background: #1A1C24;
+    color: #FFFFFF;
+    border-color: rgba(255, 255, 255, 0.15);
 }
 
 @media (max-width: 480px) {

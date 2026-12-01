@@ -18,6 +18,7 @@ const PERMISSIONS = {
   [ROLES.ADMIN]: [
     'dashboard:view',
     'orders:manage',
+    'payments:verify',
     'products:manage',
     'users:view',
     'users:edit',

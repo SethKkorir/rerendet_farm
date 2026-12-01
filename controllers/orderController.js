@@ -5,20 +5,31 @@ import Product from '../models/Product.js';
 import User from '../models/User.js';
 import Settings from '../models/Settings.js';
 import { calculateShipping } from '../utils/shippingCalculator.js';
+import { sendOrderConfirmationEmailHelper } from '../utils/orderEmailSender.js';
 import mongoose from 'mongoose';
 import { v4 as uuidv4 } from 'uuid';
 import { sanitizeObject, sanitizeEmail, sanitizePhone, sanitizeAmount } from '../utils/inputSanitizer.js';
 import sendEmail from '../utils/sendEmail.js';
 import { getOrderConfirmationEmail, getOrderStatusEmail, getOrderAwaitingPaymentEmail, getPaymentReportReceivedCustomerEmail } from '../utils/emailTemplates.js';
 import { sendLowStockAlert, sendNewOrderAwaitingPaymentAdminAlert, sendNewOrderAdminAlert, sendPaymentReportedAdminAlert, sendCustomerDeliveryConfirmationAdminAlert } from '../utils/adminNotificationService.js';
-import { generateReceiptPDF } from '../utils/receiptGenerator.js';
+import { generateReceiptPDF, resolveReceiptIdentifiers } from '../utils/receiptGenerator.js';
 import Coupon from '../models/Coupon.js';
 import Subscription from '../models/Subscription.js';
 import AbandonedCheckout from '../models/AbandonedCheckout.js';
+import { randomBytes } from 'node:crypto';
+import { computeTotals, PricingError } from '../services/pricingService.js';
+import { ensureGuestCartToken, getCart as getRedisCart, hashToken } from '../services/cartService.js';
+import { canAccessOrder, ORDER_NOT_FOUND_RESPONSE } from '../services/orderAccessService.js';
+import { formatMpesaPhoneNumber } from '../utils/mpesaUtils.js';
+import { recordFunnelEvent } from './funnelController.js';
+import { computeInitialReservationExpiry, extendReservationForReport } from '../services/stockReservationService.js';
+import { hasAnyVerifiedPayment, handleCustomerPaymentReport } from '../services/paybillLedgerService.js';
+import { broadcastOrderUpdate, orderEvents } from '../utils/orderEvents.js';
+import { reconcileOrderStkIfDue } from './paymentController.js';
 
-// @desc    Create new order
+// @desc    Create new order (guest or logged-in user)
 // @route   POST /api/orders
-// @access  Private
+// @access  Public (optionalAuth)
 const createOrder = asyncHandler(async (req, res) => {
   let session = null;
   let useTransaction = false;
@@ -30,7 +41,7 @@ const createOrder = asyncHandler(async (req, res) => {
   } catch (sessErr) {
     console.warn('⚠️ MongoDB transactions unavailable, continuing without transaction:', sessErr.message);
     if (session) {
-      try { await session.endSession(); } catch (_) {}
+      try { await session.endSession(); } catch (_) { }
       session = null;
     }
   }
@@ -39,436 +50,314 @@ const createOrder = asyncHandler(async (req, res) => {
 
   const abortAndEnd = async () => {
     if (useTransaction && session) {
-      try { await session.abortTransaction(); } catch (_) {}
-      try { session.endSession(); } catch (_) {}
+      try { await session.abortTransaction(); } catch (_) { }
+      try { session.endSession(); } catch (_) { }
     }
   };
 
   try {
-    const {
-      idempotencyKey,
-      shippingAddress,
-      paymentMethod,
-      items,
-      subtotal,
-      shippingCost,
-      tax,
-      totalAmount,
-      notes,
-      couponCode,
-      isSubscription,
-      subscriptionFrequency,
-      useStoreCredit,
-      appliedStoreCredit
-    } = req.body;
+    const rawIdempotencyKey = String(
+      req.get('Idempotency-Key') || req.body?.idempotencyKey || ''
+    ).trim();
 
-    const userId = req.user._id;
-
-    // STRICT ROLE SEPARATION: Administrators can never place customer orders
-    const isPrivilegedAdmin = req.user.userType === 'admin' || ['admin', 'super-admin', 'super_admin', 'owner', 'fulfillment_staff'].includes(req.user.role);
-    if (isPrivilegedAdmin) {
+    if (!rawIdempotencyKey || rawIdempotencyKey.length < 8 || rawIdempotencyKey.length > 128) {
       await abortAndEnd();
-      res.status(403);
-      throw new Error('Administrator accounts cannot place customer orders. Please use a customer account.');
+      return res.status(400).json({
+        success: false,
+        code: 'MISSING_IDEMPOTENCY_KEY',
+        message: 'An Idempotency-Key header is required to create an order.'
+      });
     }
 
-    console.log('🛒 Creating order for user:', userId, 'IdempotencyKey:', idempotencyKey);
-    console.log('📦 Order items:', items?.length);
-
-    // ✅ IDEMPOTENCY: If client sends an idempotencyKey, return existing pending/paid order
-    if (idempotencyKey) {
-      const existingOrder = await Order.findOne({
-        user: userId,
-        idempotencyKey: idempotencyKey,
-        paymentStatus: { $in: ['pending', 'paid'] }
-      }, null, sessionOpt);
-
-      if (existingOrder) {
-        console.log(`🔁 Idempotent order match found: ${existingOrder.orderNumber}`);
+    const userId = req.user?._id || null;
+    if (req.user) {
+      const isPrivilegedAdmin = req.user.userType === 'admin' || ['admin', 'super-admin', 'super_admin', 'owner', 'fulfillment_staff'].includes(req.user.role);
+      if (isPrivilegedAdmin) {
         await abortAndEnd();
-        return res.status(200).json({
-          success: true,
-          message: 'Existing order retrieved',
-          data: existingOrder
+        return res.status(403).json({
+          success: false,
+          message: 'Administrator accounts cannot place customer orders. Please use a customer account.'
         });
       }
     }
 
-    // ✅ SECURITY: Sanitize shipping address to prevent XSS
-    const sanitizedAddress = sanitizeObject(shippingAddress || {});
-    sanitizedAddress.email = sanitizeEmail(shippingAddress?.email || req.user?.email);
-    sanitizedAddress.phone = sanitizePhone(shippingAddress?.phone || req.user?.phone || '0700000000');
-    sanitizedAddress.firstName = sanitizedAddress.firstName || req.user?.firstName || 'Valued';
-    sanitizedAddress.lastName = sanitizedAddress.lastName || req.user?.lastName || 'Customer';
-    sanitizedAddress.country = sanitizedAddress.country || 'Kenya';
-    sanitizedAddress.address = sanitizedAddress.address || sanitizedAddress.street || sanitizedAddress.city || 'Standard Address';
-    sanitizedAddress.city = sanitizedAddress.city || sanitizedAddress.town || sanitizedAddress.county || 'Nairobi';
-    sanitizedAddress.county = sanitizedAddress.county || sanitizedAddress.city || 'Nairobi';
-    sanitizedAddress.landmark = (sanitizedAddress.landmark || '').trim() ||
-      (sanitizedAddress.deliveryInstructions || '').trim() ||
-      sanitizedAddress.address ||
-      sanitizedAddress.city ||
-      'Standard delivery';
+    const guestToken = !userId
+      ? (req.guest?.token || req.cookies?.guest_token || ensureGuestCartToken(req, res))
+      : (req.guest?.token || req.cookies?.guest_token || null);
+    const guestTokenHash = guestToken ? hashToken(guestToken) : null;
 
-    // Validate required fields
-    if (!items || !Array.isArray(items) || items.length === 0) {
-      console.warn('⚠️ No items in order:', items);
+    // 1. Idempotency check scoped to the buyer session (userId or guestTokenHash)
+    const idempotencyScope = userId
+      ? { userId, idempotencyKey: rawIdempotencyKey }
+      : { guestTokenHash, idempotencyKey: rawIdempotencyKey };
+
+    const existingOrder = await Order.findOne(idempotencyScope, null, sessionOpt);
+    if (existingOrder) {
       await abortAndEnd();
-      return res.status(400).json({
-        success: false,
-        message: 'Order items are required'
+      return res.status(200).json({
+        success: true,
+        idempotent: true,
+        message: 'Existing order retrieved.',
+        orderId: existingOrder._id,
+        orderNumber: existingOrder.orderNumber,
+        total: existingOrder.total,
+        status: existingOrder.status,
+        data: existingOrder
       });
     }
 
-    if (!paymentMethod) {
-      console.warn('⚠️ Missing payment method');
-      await abortAndEnd();
-      return res.status(400).json({
-        success: false,
-        message: 'Payment method is required'
-      });
-    }
+    // 2. Extract and normalize contact & shipping from either new or legacy request shape
+    const rawContact = sanitizeObject(req.body?.contact || {});
+    const rawShipping = sanitizeObject(req.body?.shipping || {});
+    const rawLegacyAddress = sanitizeObject(req.body?.shippingAddress || {});
 
-    // Check payment method availability against store settings
+    const rawName = String(
+      rawContact.name ||
+      rawLegacyAddress.name ||
+      `${rawLegacyAddress.firstName || ''} ${rawLegacyAddress.lastName || ''}`.trim() ||
+      (req.user ? `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim() : '')
+    ).trim();
+
+    const rawPhone = String(
+      rawContact.phone ||
+      req.body?.phone ||
+      rawLegacyAddress.phone ||
+      req.user?.phone ||
+      ''
+    ).trim();
+
+    const rawEmail = sanitizeEmail(
+      rawContact.email ||
+      req.body?.email ||
+      rawLegacyAddress.email ||
+      req.user?.email ||
+      ''
+    );
+
+    const county = String(
+      rawShipping.county ||
+      req.body?.county ||
+      rawLegacyAddress.county ||
+      ''
+    ).trim();
+
+    const town = String(
+      rawShipping.town ||
+      req.body?.town ||
+      rawLegacyAddress.town ||
+      rawLegacyAddress.city ||
+      ''
+    ).trim();
+
+    const address = String(
+      rawShipping.address ||
+      req.body?.address ||
+      rawLegacyAddress.address ||
+      rawLegacyAddress.landmark ||
+      ''
+    ).trim();
+
+    let normalizedPhone;
     try {
-      const { default: Settings } = await import('../models/Settings.js');
-      const storeSettings = await Settings.getSettings();
-      if (paymentMethod === 'cod' && storeSettings?.payment?.paymentMethods?.cashOnDelivery === false) {
-        await abortAndEnd();
-        return res.status(400).json({
-          success: false,
-          message: 'Cash on delivery is currently disabled. Please select Paybill.'
-        });
-      }
-      if ((paymentMethod === 'paybill' || paymentMethod === 'mpesa') && storeSettings?.payment?.paymentMethods?.mpesa === false) {
-        await abortAndEnd();
-        return res.status(400).json({
-          success: false,
-          message: 'M-Pesa payment is currently disabled. Please contact support.'
-        });
-      }
-    } catch (e) {
-      // Continue if settings lookup fails
-    }
-
-    if (!sanitizedAddress.email || !sanitizedAddress.phone) {
-      console.warn('⚠️ Missing email or phone:', { email: sanitizedAddress.email, phone: sanitizedAddress.phone });
+      normalizedPhone = formatMpesaPhoneNumber(rawPhone);
+    } catch (phoneErr) {
       await abortAndEnd();
       return res.status(400).json({
         success: false,
-        message: 'Valid email and phone number are required'
+        code: 'INVALID_PHONE',
+        message: phoneErr.message
       });
     }
 
-    // Compact order number (e.g. RF-2841) and 4-digit tracking ID with collision check
-    let orderNumber = `RF-${Math.floor(1000 + Math.random() * 9000)}`;
+    if (!rawName || rawName.length < 2) {
+      await abortAndEnd();
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_NAME',
+        message: 'Full name is required.'
+      });
+    }
+
+    if (!county) {
+      await abortAndEnd();
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_COUNTY',
+        message: 'Delivery county is required.'
+      });
+    }
+
+    if (!town) {
+      await abortAndEnd();
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_TOWN',
+        message: 'Delivery area or town is required.'
+      });
+    }
+
+    if (!address || address.length < 3) {
+      await abortAndEnd();
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_ADDRESS',
+        message: 'Delivery address or landmark is required.'
+      });
+    }
+
+    const paymentMethod = String(req.body?.paymentMethod || 'mpesa').toLowerCase();
+    const promoCode = String(req.body?.promoCode || req.body?.couponCode || '').trim();
+    const notes = String(req.body?.notes || '').trim();
+
+    // 3. Read cart items (from request body or Redis cart) and compute authoritative totals
+    let rawItems = Array.isArray(req.body?.items) && req.body.items.length > 0
+      ? req.body.items
+      : null;
+
+    if (!rawItems) {
+      const serverCart = await getRedisCart({ userId, guestToken });
+      rawItems = serverCart.items || [];
+    }
+
+    let pricing;
+    try {
+      pricing = await computeTotals({
+        cartItems: rawItems,
+        county,
+        town,
+        promoCode,
+        clientDisplayedTotal: req.body?.clientDisplayedTotal ?? req.body?.totalAmount ?? null
+      });
+    } catch (pricingErr) {
+      await abortAndEnd();
+      if (pricingErr instanceof PricingError) {
+        return res.status(pricingErr.statusCode || 400).json({
+          success: false,
+          code: pricingErr.code,
+          message: pricingErr.message,
+          details: pricingErr.details
+        });
+      }
+      throw pricingErr;
+    }
+
+    // Increment coupon usage count if a valid promo code was applied
+    if (pricing.promoCode) {
+      await Coupon.updateOne(
+        { code: pricing.promoCode },
+        { $inc: { usedCount: 1 } },
+        sessionOpt
+      );
+    }
+
+    // 4. Generate human-readable unique orderNumber (e.g. RF-2026-000123) and accessToken
+    const year = new Date().getFullYear();
+    let orderNumber = `RF-${year}-${String(Math.floor(100000 + Math.random() * 900000))}`;
     for (let i = 0; i < 5; i++) {
       const exists = await Order.exists({ orderNumber });
       if (!exists) break;
-      orderNumber = `RF-${Math.floor(1000 + Math.random() * 9000)}`;
+      orderNumber = `RF-${year}-${String(Math.floor(100000 + Math.random() * 900000))}`;
     }
 
     let trackingNumber = Math.floor(1000 + Math.random() * 9000).toString();
     for (let i = 0; i < 5; i++) {
-      const exists = await Order.exists({ trackingNumber, orderStatus: { $ne: 'cancelled' }, fulfillmentStatus: { $ne: 'delivered' } });
+      const exists = await Order.exists({
+        trackingNumber,
+        orderStatus: { $ne: 'cancelled' },
+        fulfillmentStatus: { $ne: 'delivered' }
+      });
       if (!exists) break;
       trackingNumber = Math.floor(1000 + Math.random() * 9000).toString();
     }
 
-    // Process order items and validate stock
-    let calculatedSubtotal = 0;
-    const orderItems = [];
-    const stockUpdates = [];
+    const accessToken = randomBytes(24).toString('base64url');
+    const accessTokenHash = hashToken(accessToken);
 
-    for (const item of items) {
-      if (!item.product) {
-        console.warn('⚠️ Invalid item data (missing product ID):', item);
-        await abortAndEnd();
-        return res.status(400).json({
-          success: false,
-          message: 'Invalid item data. Product ID is required.'
-        });
-      }
+    const orderItems = pricing.items.map((item) => ({
+      productId: item.productId,
+      product: item.productId,
+      name: item.name,
+      unitPrice: item.unitPrice,
+      price: item.unitPrice,
+      qty: item.qty,
+      quantity: item.qty,
+      size: item.size || 'Standard',
+      grind: item.grind,
+      image: item.image || '/default-product.jpg',
+      itemTotal: item.itemTotal
+    }));
 
-      const product = await Product.findById(item.product, null, sessionOpt);
-
-      if (!product) {
-        console.warn('⚠️ Product not found:', { id: item.product, name: item.name });
-        await abortAndEnd();
-        return res.status(400).json({
-          success: false,
-          message: `Product not found: ${item.name || item.product}`
-        });
-      }
-
-      const itemQuantity = Math.max(1, parseInt(item.quantity) || 1);
-      const itemSize = (item.size || 'Standard').toString().trim();
-
-      // Check stock availability (safely check if stock tracking is active)
-      const currentAvail = typeof product.availableStock === 'number'
-        ? product.availableStock
-        : Math.max(0, (product.inventory?.physicalStock ?? 9999) - (product.inventory?.reservedStock ?? 0));
-
-      if (product.inventory?.physicalStock !== undefined && product.inventory.physicalStock > 0 && currentAvail < itemQuantity) {
-        console.warn('⚠️ Stock failure:', { product: product.name, available: currentAvail, requested: itemQuantity });
-        await abortAndEnd();
-        return res.status(400).json({
-          success: false,
-          message: `Insufficient stock for: ${product.name}`
-        });
-      }
-
-      // Determine price
-      let matchedPrice = null;
-      if (Array.isArray(product.sizes) && product.sizes.length > 0) {
-        const found = product.sizes.find(s => s.size && s.size.trim().toLowerCase() === itemSize.toLowerCase());
-        if (found && typeof found.price === 'number') {
-          matchedPrice = found.price;
-        } else if (typeof product.sizes[0]?.price === 'number') {
-          matchedPrice = product.sizes[0].price;
-        }
-      }
-      if (matchedPrice === null) {
-        matchedPrice = typeof product.price === 'number' ? product.price : (parseFloat(item.price) || 0);
-      }
-
-      const itemPrice = parseFloat(matchedPrice);
-      const itemTotal = itemPrice * itemQuantity;
-      calculatedSubtotal += itemTotal;
-
-      const itemImage = item.image || product.images?.[0]?.url || '/default-product.jpg';
-
-      orderItems.push({
-        product: product._id,
-        name: item.name || product.name,
-        price: itemPrice,
-        quantity: itemQuantity,
-        size: itemSize,
-        grind: item.grind || undefined,
-        image: itemImage,
-        itemTotal: itemTotal
-      });
-
-      stockUpdates.push({
-        productId: product._id,
-        quantity: itemQuantity,
-        currentStock: currentAvail
-      });
-    }
-
-    // ✅ DISCOUNT LOGIC
-    let discount = 0;
-    if (couponCode) {
-      const coupon = await Coupon.findOne({ code: couponCode.toUpperCase(), isActive: true }, null, sessionOpt);
-      if (coupon && coupon.isValid() && calculatedSubtotal >= coupon.minOrderAmount) {
-        if (coupon.discountType === 'percentage') {
-          discount = sanitizeAmount(calculatedSubtotal * (coupon.discountAmount / 100));
-        } else {
-          discount = sanitizeAmount(coupon.discountAmount);
-        }
-        // Increment use count
-        coupon.usedCount += 1;
-        await coupon.save(sessionOpt);
-      }
-    }
-
-    // Apply Subscription Discount (5%)
-    if (isSubscription) {
-      const subscriptionDiscount = sanitizeAmount(calculatedSubtotal * 0.05);
-      discount += subscriptionDiscount;
-    }
-
-    const finalSubtotal = sanitizeAmount(calculatedSubtotal);
-    const finalShippingCost = sanitizeAmount(shippingCost);
-    const taxableAmount = Math.max(0, finalSubtotal - discount);
-    const finalTax = 0; // No VAT — tax disabled
-    const calculatedTotal = sanitizeAmount(taxableAmount + finalShippingCost);
-
-    // Apply Store Credit if requested
-    const wantsStoreCredit = !!(useStoreCredit || appliedStoreCredit > 0 || req.body.applyStoreCredit);
-    const userObj = await User.findById(userId, null, sessionOpt);
-    let storeCreditApplied = 0;
-    if (wantsStoreCredit && userObj && userObj.storeCreditBalance > 0) {
-      const requestedCredit = typeof appliedStoreCredit === 'number' && appliedStoreCredit > 0
-        ? Math.min(appliedStoreCredit, userObj.storeCreditBalance)
-        : userObj.storeCreditBalance;
-      storeCreditApplied = Math.min(requestedCredit, calculatedTotal);
-    }
-    const finalTotalAfterCredit = sanitizeAmount(calculatedTotal - storeCreditApplied);
-
-    const clientTotal = sanitizeAmount(totalAmount);
-
-    console.log('💰 Validating order amounts:', {
-      itemsSubtotal: calculatedSubtotal,
-      discount: discount,
-      shipping: finalShippingCost,
-      storeCreditApplied,
-      totalBeforeCredit: calculatedTotal,
-      totalAfterCredit: finalTotalAfterCredit,
-      clientTotal
-    });
-
-    // Prevent price manipulation with generous tolerance (KES 100 or 10%)
-    const priceDiff = Math.abs(finalTotalAfterCredit - clientTotal);
-    const maxAllowedDiff = Math.max(100.0, finalTotalAfterCredit * 0.1);
-    if (priceDiff > maxAllowedDiff) {
-      await abortAndEnd();
-      console.warn(`⚠️ Price mismatch: Client=${clientTotal}, Server=${finalTotalAfterCredit}, Diff=${priceDiff}`);
-      return res.status(400).json({
-        success: false,
-        message: 'Order amount validation failed. Please refresh your cart.'
-      });
-    }
-
-    const finalTotal = finalTotalAfterCredit;
-
-    // Create order with granular status
     const order = new Order({
-      orderNumber: orderNumber,
-      trackingNumber: trackingNumber,
-      user: userId,
-      items: orderItems,
-      shippingAddress: {
-        firstName: sanitizedAddress.firstName,
-        lastName: sanitizedAddress.lastName,
-        email: sanitizedAddress.email,
-        phone: sanitizedAddress.phone,
-        address: sanitizedAddress.address,
-        city: sanitizedAddress.city,
-        county: sanitizedAddress.county,
-        country: sanitizedAddress.country,
-        postalCode: sanitizedAddress.postalCode || '',
-        landmark: sanitizedAddress.landmark
+      orderNumber,
+      trackingNumber,
+      userId: userId || null,
+      user: userId || null,
+      guestTokenHash,
+      accessTokenHash,
+      contact: {
+        name: rawName,
+        phone: normalizedPhone,
+        ...(rawEmail ? { email: rawEmail } : {})
       },
-      subtotal: finalSubtotal,
-      shippingCost: finalShippingCost,
-      tax: finalTax,
-      discountAmount: discount,
-      total: finalTotal,
-      couponCode: couponCode ? couponCode.toUpperCase() : undefined,
-      isSubscription: isSubscription || false,
-      subscriptionFrequency: subscriptionFrequency,
-      storeCreditApplied: storeCreditApplied,
-
-      // Metadata
-      paymentMethod: paymentMethod,
-      idempotencyKey: idempotencyKey || undefined,
-      notes: notes || '',
-      paymentExpiresAt: paymentMethod === 'paybill'
-        ? new Date(Date.now() + (parseInt(process.env.PAYBILL_EXPIRY_HOURS, 10) || 24) * 60 * 60 * 1000)
-        : (paymentMethod === 'mpesa' ? new Date(Date.now() + 2 * 60 * 60 * 1000) : undefined),
-
-      // === NEW LIFECYCLE STATE ===
+      shipping: {
+        county,
+        town,
+        address,
+        country: 'Kenya'
+      },
+      items: orderItems,
+      itemsTotal: pricing.itemsTotal,
+      discount: pricing.discount,
+      deliveryFee: pricing.deliveryFee,
+      subtotal: pricing.itemsTotal,
+      shippingCost: pricing.deliveryFee,
+      discountAmount: pricing.discount,
+      tax: 0,
+      total: pricing.total,
+      couponCode: pricing.promoCode || undefined,
+      paymentMethod: ['mpesa', 'paybill', 'cod', 'card'].includes(paymentMethod) ? paymentMethod : 'mpesa',
+      idempotencyKey: rawIdempotencyKey,
+      notes,
+      status: pricing.total === 0 ? 'paid' : 'pending_payment',
       orderStatus: 'open',
-      paymentStatus: finalTotal === 0 ? 'paid' : 'pending',
+      paymentStatus: pricing.total === 0 ? 'paid' : 'pending',
       fulfillmentStatus: 'unfulfilled',
       roastStage: 'pending',
-
-      // Initial History
+      reservationStartedAt: new Date(),
+      reservationExpiresAt: computeInitialReservationExpiry(paymentMethod),
+      paymentExpiresAt: computeInitialReservationExpiry(paymentMethod),
+      expiresAt: computeInitialReservationExpiry(paymentMethod),
+      totalPaid: 0,
+      outstandingBalance: pricing.total,
       orderEvents: [
         {
           status: 'ORDER_CREATED',
-          note: 'Order placed by customer via checkout',
-          user: userId
-        },
-        {
-          status: 'ORDER_CREATED',
-          note: `Order initiated via ${paymentMethod}`,
-          user: userId
+          note: `Order created (${userId ? 'registered buyer' : 'guest checkout'}) via ${paymentMethod}`,
+          user: userId || null
         }
       ]
     });
 
-    console.log('📝 Saving order to database...');
-
     const savedOrder = await order.save(sessionOpt);
 
-    // Deduct Store Credit if applied
-    if (storeCreditApplied > 0 && userObj) {
-      userObj.storeCreditBalance = sanitizeAmount(userObj.storeCreditBalance - storeCreditApplied);
-      await userObj.save(sessionOpt);
-
-      const StoreCreditTransaction = (await import('../models/StoreCreditTransaction.js')).default;
-      await StoreCreditTransaction.create([{
-        user: userId,
-        amount: -storeCreditApplied,
-        type: 'purchase',
-        balanceAfter: userObj.storeCreditBalance,
-        description: `Applied store credit to order #${orderNumber}`,
-        order: order._id
-      }], sessionOpt);
-    }
-
-    // Update customer reorder streak and average days
-    if (userObj) {
-      const now = new Date();
-      if (userObj.lastReorderDate) {
-        const diffTime = Math.abs(now - new Date(userObj.lastReorderDate));
-        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-        
-        // Update average reorder days
-        if (userObj.reorderAverageDays > 0) {
-          userObj.reorderAverageDays = Math.round((userObj.reorderAverageDays + diffDays) / 2);
-        } else {
-          userObj.reorderAverageDays = diffDays;
-        }
-
-        // Streak logic
-        const threshold = userObj.reorderAverageDays || 30;
-        if (diffDays <= threshold + 2) {
-          userObj.reorderStreak += 1;
-        } else {
-          userObj.reorderStreak = 1;
-        }
-      } else {
-        userObj.reorderStreak = 1;
-        userObj.reorderAverageDays = 0;
-      }
-      userObj.lastReorderDate = now;
-      await userObj.save(sessionOpt);
-    }
-
-    // ✅ SUBSCRIPTION LOGIC: Create Subscription if requested
-    if (isSubscription) {
-      const nextBilling = new Date();
-      if (subscriptionFrequency === 'weekly') nextBilling.setDate(nextBilling.getDate() + 7);
-      else if (subscriptionFrequency === 'bi-weekly') nextBilling.setDate(nextBilling.getDate() + 14);
-      else nextBilling.setMonth(nextBilling.getMonth() + 1);
-
-      const subscription = new Subscription({
-        user: userId,
-        products: orderItems.map(item => ({
-          product: item.product,
-          quantity: item.quantity,
-          size: item.size,
-          price: item.price
-        })),
-        frequency: subscriptionFrequency,
-        nextBillingDate: nextBilling,
-        shippingAddress: order.shippingAddress,
-        paymentMethod: order.paymentMethod
-      });
-      await subscription.save(sessionOpt);
-    }
-
-    // Update product stock (Atomic Reservation)
-    for (const update of stockUpdates) {
-      const baseProduct = await Product.findById(update.productId, null, sessionOpt);
+    // 5. Reserve product stock atomically
+    for (const item of orderItems) {
+      const baseProduct = await Product.findById(item.productId, null, sessionOpt);
       if (!baseProduct) continue;
 
       if (baseProduct.isBundle && Array.isArray(baseProduct.bundleDetails)) {
         for (const detail of baseProduct.bundleDetails) {
-          const totalToIncrement = detail.quantity * update.quantity;
+          const totalToIncrement = detail.quantity * item.qty;
           await Product.findOneAndUpdate(
             { _id: detail.product },
-            { $inc: { "inventory.reservedStock": totalToIncrement } },
+            { $inc: { 'inventory.reservedStock': totalToIncrement } },
             sessionOpt
           );
         }
       } else {
         const updatedProduct = await Product.findOneAndUpdate(
-          { _id: update.productId },
-          { $inc: { "inventory.reservedStock": update.quantity } },
+          { _id: item.productId },
+          { $inc: { 'inventory.reservedStock': item.qty } },
           { ...sessionOpt, new: true }
         );
 
@@ -480,145 +369,54 @@ const createOrder = asyncHandler(async (req, res) => {
       }
     }
 
-    // ✅ LOYALTY POINTS: Award 1 point per 100 KES of PRODUCT VALUE (Subtotal)
-    try {
-      const pointsEarned = Math.floor(finalSubtotal / 100);
-      if (pointsEarned > 0 && userObj) {
-        const updatedUserObj = await User.findByIdAndUpdate(userId, { $inc: { loyaltyPoints: pointsEarned } }, { ...sessionOpt, new: true });
-        
-        const LoyaltyTransaction = (await import('../models/LoyaltyTransaction.js')).default;
-        const expiresAt = new Date();
-        expiresAt.setMonth(expiresAt.getMonth() + 12);
-
-        await LoyaltyTransaction.create([{
-          user: userId,
-          points: pointsEarned,
-          type: 'earning',
-          balanceAfter: updatedUserObj.loyaltyPoints,
-          description: `Earned from order #${orderNumber}`,
-          order: savedOrder._id,
-          expiresAt
-        }], sessionOpt);
-
-        console.log(`✨ Awarded ${pointsEarned} loyalty points to user ${userId}`);
-      }
-    } catch (loyaltyError) {
-      console.error('⚠️ Loyalty points error:', loyaltyError);
-    }
-
     if (useTransaction && session) {
       await session.commitTransaction();
       session.endSession();
     }
 
-    console.log('✅ Order saved successfully:', savedOrder.orderNumber);
-
-    // Populate order for response
-    const populatedOrder = await Order.findById(savedOrder._id)
-      .populate('user', 'firstName lastName email phone')
-      .populate('items.product', 'name images category');
-
-    res.status(201).json({
-      success: true,
-      message: 'Order placed successfully!',
-      data: populatedOrder
-    });
-
-    // Notification Dispatch logic
-    try {
-      let logoUrl;
-      try {
-        const { default: Settings } = await import('../models/Settings.js');
-        const settings = await Settings.getSettings();
-        logoUrl = settings?.store?.logo;
-      } catch (e) {
-        // ignore
-      }
-
-      if (savedOrder.paymentStatus === 'paid' || savedOrder.paymentMethod === 'cod') {
-        // Cash on Delivery or fully paid immediate order: trigger confirmation email and admin alert
-        try {
-          sendNewOrderAdminAlert(savedOrder).catch(console.error);
-        } catch (alertErr) {
-          console.error('❌ Failed to trigger admin order alert:', alertErr.message);
-        }
-
-        const emailHtml = getOrderConfirmationEmail(
-          savedOrder.shippingAddress.firstName,
-          savedOrder.orderNumber,
-          orderItems,
-          finalTotal,
-          savedOrder.trackingNumber,
-          logoUrl,
-          savedOrder._id.toString()
-        );
-
-        await sendEmail({
-          to: savedOrder.shippingAddress.email,
-          subject: `Order Selection Confirmed - #${savedOrder.orderNumber}`,
-          html: emailHtml
-        });
-
-        console.log(`📧 Confirmation email sent to ${savedOrder.shippingAddress.email}`);
-      } else if (savedOrder.paymentMethod === 'paybill' || savedOrder.paymentMethod === 'mpesa') {
-        // Paybill / M-Pesa orders: trigger awaiting payment alert
-        try {
-          sendNewOrderAwaitingPaymentAdminAlert(savedOrder).catch(console.error);
-        } catch (alertErr) {
-          console.error('❌ Failed to trigger awaiting payment admin alert:', alertErr.message);
-        }
-
-        if (savedOrder.paymentMethod === 'paybill') {
-          const paybillNum = process.env.PAYBILL_NUMBER || '516600';
-          const paybillAcc = process.env.PAYBILL_ACCOUNT || '934558';
-          const whatsappNum = process.env.WHATSAPP_NUMBER || '254705684984';
-
-          const awaitingHtml = getOrderAwaitingPaymentEmail(
-            savedOrder.shippingAddress.firstName,
-            savedOrder.orderNumber,
-            orderItems,
-            finalTotal,
-            savedOrder.trackingNumber,
-            logoUrl,
-            savedOrder._id.toString(),
-            paybillNum,
-            paybillAcc,
-            whatsappNum
-          );
-
-          await sendEmail({
-            to: savedOrder.shippingAddress.email,
-            subject: `Order Received (Awaiting Payment) - #${savedOrder.orderNumber}`,
-            html: awaitingHtml
-          });
-
-          console.log(`📧 Awaiting payment instructions email sent to ${savedOrder.shippingAddress.email}`);
-        }
-      } else {
-        console.log(`⏳ Payment pending for order #${savedOrder.orderNumber}. Confirmation email deferred.`);
-      }
-    } catch (notifErr) {
-      console.error('❌ Notification dispatch error:', notifErr.message);
-    }
-
-  } catch (error) {
-    if (useTransaction && session) {
-      try { await session.abortTransaction(); } catch (_) {}
-      try { session.endSession(); } catch (_) {}
-    }
-
-    console.error('❌ Order creation error:', error);
-
-    if (error.name === 'ValidationError') {
-      const errors = Object.values(error.errors).map(err => err.message);
-      return res.status(400).json({
-        success: false,
-        message: 'Validation failed',
-        errors: errors
+    // Dispatch order confirmation email to customer asynchronously
+    // Paybill & M-Pesa STK orders: Defer confirmation + receipt email until payment is confirmed.
+    const normalizedMethod = String(savedOrder.paymentMethod || '').toLowerCase();
+    if (normalizedMethod !== 'paybill' && normalizedMethod !== 'mpesa') {
+      sendOrderConfirmationEmailHelper(savedOrder).catch((emailErr) => {
+        console.error(`❌ [Order Email] Failed to send order creation email for #${savedOrder.orderNumber}:`, emailErr.message);
       });
     }
 
-    res.status(500).json({
+    const orderResponse = savedOrder.toObject ? savedOrder.toObject() : { ...savedOrder };
+    orderResponse.accessToken = accessToken;
+    orderResponse.trackingUrl = `/track-order/${savedOrder.orderNumber}?token=${encodeURIComponent(accessToken)}`;
+    orderResponse.priceChanged = pricing.priceChanged;
+
+    return res.status(201).json({
+      success: true,
+      message: 'Order created.',
+      orderId: savedOrder._id,
+      orderNumber: savedOrder.orderNumber,
+      accessToken,
+      trackingUrl: orderResponse.trackingUrl,
+      itemsTotal: pricing.itemsTotal,
+      discount: pricing.discount,
+      deliveryFee: pricing.deliveryFee,
+      total: pricing.total,
+      status: savedOrder.status,
+      priceChanged: pricing.priceChanged,
+      data: orderResponse
+    });
+  } catch (error) {
+    await abortAndEnd();
+    console.error('❌ Order creation error:', error);
+
+    if (error.name === 'ValidationError') {
+      const errors = Object.values(error.errors).map((err) => err.message);
+      return res.status(400).json({
+        success: false,
+        message: 'Validation failed',
+        errors
+      });
+    }
+
+    return res.status(500).json({
       success: false,
       message: 'Failed to create order',
       error: process.env.NODE_ENV === 'development' ? error.message : undefined
@@ -648,16 +446,32 @@ const getUserOrders = asyncHandler(async (req, res) => {
 
   // Query by user ID OR user's registered email/phone to ensure past orders are never missed
   const userEmails = [req.user.email].filter(Boolean).map(e => e.trim().toLowerCase());
-  const userPhones = [req.user.phone].filter(Boolean).map(p => p.trim());
+  const rawPhones = [req.user.phone].filter(Boolean).map(p => p.trim());
+  const phoneVariants = new Set();
+  rawPhones.forEach(p => {
+    phoneVariants.add(p);
+    const digits = p.replace(/\D/g, '');
+    if (digits.length >= 9) {
+      const last9 = digits.slice(-9);
+      phoneVariants.add(last9);
+      phoneVariants.add(`0${last9}`);
+      phoneVariants.add(`254${last9}`);
+      phoneVariants.add(`+254${last9}`);
+    }
+  });
+  const userPhones = Array.from(phoneVariants);
 
-  const userConditions = [{ user: userId }];
+  const userConditions = [{ user: userId }, { userId: userId }];
   if (userEmails.length > 0) {
-    userConditions.push({ 'shippingAddress.email': { $in: userEmails.map(e => new RegExp(`^${e}$`, 'i')) } });
+    const emailRegexes = userEmails.map(e => new RegExp(`^${e}$`, 'i'));
+    userConditions.push({ 'shippingAddress.email': { $in: emailRegexes } });
+    userConditions.push({ 'contact.email': { $in: emailRegexes } });
   }
   if (userPhones.length > 0) {
     userConditions.push({ 'shippingAddress.phone': { $in: userPhones } });
+    userConditions.push({ 'contact.phone': { $in: userPhones } });
   }
-  const userFilter = userConditions.length === 1 ? userConditions[0] : { $or: userConditions };
+  const userFilter = { $or: userConditions };
 
   try {
     const [ordersList, total] = await Promise.all([
@@ -713,25 +527,18 @@ const getUserOrders = asyncHandler(async (req, res) => {
 
 // @desc    Get order by ID
 // @route   GET /api/orders/:id
-// @access  Private
-// @desc    Get order by ID
-// @route   GET /api/orders/:id
-// @access  Private
+// @access  Public (optionalAuth + orderAccessService)
 const getOrderById = asyncHandler(async (req, res) => {
   try {
     const { id } = req.params;
-    console.log('🔍 Fetching order:', id);
 
     let order;
-
-    // Check if it's a valid ObjectId
     if (mongoose.Types.ObjectId.isValid(id)) {
       order = await Order.findById(id)
         .populate('user', 'firstName lastName email phone role')
         .populate('items.product', 'name images price category');
     }
 
-    // If not found by ID or ID was not a valid ObjectId, try finding by identifiers
     if (!order) {
       order = await Order.findOne({
         $or: [
@@ -743,44 +550,22 @@ const getOrderById = asyncHandler(async (req, res) => {
         .populate('items.product', 'name images price category');
     }
 
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        message: 'Order not found. Please check your order number.'
-      });
+    // Identical 404 response for both "not found" and "not allowed"
+    if (!order || !canAccessOrder(order, req)) {
+      return res.status(404).json(ORDER_NOT_FOUND_RESPONSE);
     }
-
-    // Check authorization: Owner or Admin
-    const isOwner = order.user?._id.toString() === req.user?._id.toString();
-    const isAdmin = req.user?.role === 'admin' || req.user?.role === 'super-admin';
-
-    if (!isOwner && !isAdmin) {
-      return res.status(403).json({
-        success: false,
-        message: 'Not authorized to view this order details'
-      });
-    }
-
-    let status = 'Confirmed';
-    if (order.orderStatus === 'cancelled') status = 'Cancelled';
-    else if (order.fulfillmentStatus === 'returned') status = 'Returned';
-    else if (order.fulfillmentStatus === 'delivered') status = 'Delivered';
-    else if (order.fulfillmentStatus === 'shipped') status = 'Shipped';
-    else if (order.fulfillmentStatus === 'packed' || order.roastStage === 'packaged') status = 'Packed';
-    else if (['roasting_in_progress', 'roast_scheduled', 'resting_quality_check'].includes(order.roastStage)) status = 'Roasting';
-    else if (order.paymentStatus === 'paid') status = 'Processing';
-    else if (order.paymentStatus === 'failed') status = 'Payment Failed';
 
     const orderObj = order.toObject ? order.toObject() : { ...order };
-    orderObj.status = status;
+    delete orderObj.guestTokenHash;
+    delete orderObj.accessTokenHash;
 
-    res.json({
+    return res.json({
       success: true,
       data: orderObj
     });
   } catch (error) {
     console.error('❌ Get order by ID/Number error:', error);
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: 'Failed to fetch order details',
       error: process.env.NODE_ENV === 'development' ? error.message : undefined
@@ -910,6 +695,10 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
       res.status(400);
       throw new Error('Refunding must be processed through the Initiate Refund action endpoint.');
     }
+    if (paymentStatus === 'paid') {
+      res.status(400);
+      throw new Error('Record payments via Confirm Payment / Manual Override so a receipt and audit trail are created.');
+    }
     if (!Order.validateTransition('paymentStatus', order.paymentStatus, paymentStatus)) {
       res.status(400);
       throw new Error(`Invalid payment status transition from '${order.paymentStatus}' to '${paymentStatus}'.`);
@@ -1010,9 +799,9 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
           user: user._id,
           fulfillmentStatus: 'delivered'
         })
-        .sort({ createdAt: -1 })
-        .limit(5)
-        .select('createdAt');
+          .sort({ createdAt: -1 })
+          .limit(5)
+          .select('createdAt');
 
         const orderDates = deliveredOrders.map(o => o.createdAt);
         if (!orderDates.some(d => d.getTime() === order.createdAt.getTime())) {
@@ -1087,7 +876,7 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
   await updatedOrder.populate('user', 'firstName lastName email');
 
   // SEND EMAIL NOTIFICATION (Only for significant fulfillment/payment changes)
-  if ((fulfillmentStatus && ['shipped', 'delivered', 'returned'].includes(fulfillmentStatus)) || message) {
+  if ((fulfillmentStatus && ['packed', 'shipped', 'delivered', 'returned'].includes(fulfillmentStatus)) || message) {
     try {
       // Fetch store logo
       let logoUrl;
@@ -1103,26 +892,35 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
       const rawStatus = fulfillmentStatus || order.fulfillmentStatus;
       const emailStatus = STATUS_LABELS[rawStatus] || rawStatus;
 
-      const emailHtml = getOrderStatusEmail(
-        updatedOrder.user.firstName,
-        updatedOrder.orderNumber,
-        emailStatus,
-        updatedOrder.trackingNumber,
-        message || `Your order is now ${emailStatus}.`,
-        logoUrl,
-        updatedOrder._id.toString()
-      );
+      const recipientEmail = updatedOrder.contact?.email || updatedOrder.shippingAddress?.email || updatedOrder.user?.email;
+      const recipientName = updatedOrder.contact?.name ||
+        updatedOrder.shippingAddress?.name ||
+        (updatedOrder.shippingAddress?.firstName ? `${updatedOrder.shippingAddress.firstName} ${updatedOrder.shippingAddress?.lastName || ''}`.trim() : null) ||
+        (updatedOrder.user?.firstName ? `${updatedOrder.user.firstName} ${updatedOrder.user?.lastName || ''}`.trim() : null) ||
+        'Valued Customer';
 
-      // Dynamic subject based on status
-      const subject = `Order Update: ${emailStatus} - #${updatedOrder.orderNumber}`;
+      if (recipientEmail) {
+        const emailHtml = getOrderStatusEmail(
+          recipientName,
+          updatedOrder.orderNumber,
+          emailStatus,
+          updatedOrder.trackingNumber,
+          message || `Your order is now ${emailStatus}.`,
+          logoUrl,
+          updatedOrder._id.toString()
+        );
 
-      await sendEmail({
-        to: updatedOrder.user.email,
-        subject: subject,
-        html: emailHtml
-      });
+        // Dynamic subject based on status
+        const subject = `Order Update: ${emailStatus} - #${updatedOrder.orderNumber}`;
 
-      console.log(`📧 Status update email sent to ${updatedOrder.user.email}`);
+        await sendEmail({
+          to: recipientEmail,
+          subject: subject,
+          html: emailHtml
+        });
+
+        console.log(`📧 Status update email sent to ${recipientEmail} for #${updatedOrder.orderNumber}`);
+      }
     } catch (emailError) {
       console.error('❌ Failed to send status update email:', emailError);
     }
@@ -1350,6 +1148,12 @@ const cancelOrder = asyncHandler(async (req, res) => {
     throw new Error('Order is already cancelled');
   }
 
+  const hasPaid = await hasAnyVerifiedPayment(order._id);
+  if (hasPaid && req.user.role !== 'admin') {
+    res.status(400);
+    throw new Error('Order cannot be modified or cancelled directly after payment has been verified. Please contact support.');
+  }
+
   // Check condition 1: if status is not confirmed (i.e. not unfulfilled)
   const isConfirmed = order.fulfillmentStatus === 'unfulfilled';
   if (!isConfirmed) {
@@ -1550,7 +1354,20 @@ const updateRoastStage = asyncHandler(async (req, res) => {
     throw new Error('Order not found');
   }
 
+  // Golden Rule: Don't let an order move to "Roasting" until its payment status is Paid.
+  const roastingStages = ['roast_scheduled', 'roasting_in_progress', 'resting_quality_check', 'packaged', 'roasting'];
+  if (roastingStages.includes(roastStage) && order.paymentStatus !== 'paid') {
+    res.status(400);
+    throw new Error('Cannot start roasting: Order payment status must be Paid before roasting can begin.');
+  }
+
   order.roastStage = roastStage;
+  if (['roasting_in_progress', 'roast_scheduled'].includes(roastStage) && order.fulfillmentStatus === 'unfulfilled') {
+    order.fulfillmentStatus = 'roasting';
+  } else if (roastStage === 'packaged' && ['unfulfilled', 'roasting'].includes(order.fulfillmentStatus)) {
+    order.fulfillmentStatus = 'packed';
+  }
+
   order.orderEvents.push({
     status: `ROAST_STAGE_${roastStage.toUpperCase()}`,
     note: `Roast stage transitioned to ${roastStage}`,
@@ -1565,90 +1382,306 @@ const updateRoastStage = asyncHandler(async (req, res) => {
   });
 });
 
-// @desc    Public order tracking
-// @route   GET /api/orders/track/:id
-// @access  Public
-const trackOrderPublic = asyncHandler(async (req, res) => {
-  const { id } = req.params;
-  
-  let order;
-  if (mongoose.Types.ObjectId.isValid(id)) {
-    order = await Order.findById(id).lean();
-  }
-  
-  if (!order) {
-    order = await Order.findOne({
-      $or: [
-        { orderNumber: id },
-        { trackingNumber: id }
-      ]
-    }).lean();
-  }
-
-  if (!order) {
-    return res.status(404).json({
+// @desc    Public order lookup by phone number (returns safe brief list of matching orders)
+// @route   GET /api/orders/track/by-phone
+// @access  Public (optionalAuth + trackingLimiter)
+const lookupOrdersByPhone = asyncHandler(async (req, res) => {
+  const rawPhone = String(req.query.phone || '').trim();
+  const digits = rawPhone.replace(/\D/g, '');
+  if (!digits || digits.length < 9) {
+    return res.status(400).json({
       success: false,
-      message: 'Order not found. Please check your order number or tracking ID.'
+      message: 'Please provide a valid phone number (at least 9 digits).'
     });
   }
 
-  // Mask sensitive PII for public access
-  const maskedAddress = order.shippingAddress ? {
-    firstName: order.shippingAddress.firstName ? (order.shippingAddress.firstName[0] + '***') : 'Customer',
-    lastName: '***',
-    address: '*** (Protected for privacy)',
-    landmark: '***',
-    city: order.shippingAddress.city || '',
-    county: order.shippingAddress.county || '',
-    town: order.shippingAddress.town || '',
-    country: order.shippingAddress.country || 'Kenya',
-    phone: '***-***-' + (order.shippingAddress.phone?.slice(-4) || '****'),
-    email: '***@***.***'
-  } : {};
+  const last9 = digits.slice(-9);
+  const phoneRegex = new RegExp(`${last9}$`);
 
-  const safeOrderData = {
+  const orders = await Order.find({
+    $or: [
+      { 'contact.phone': phoneRegex },
+      { 'shippingAddress.phone': phoneRegex }
+    ]
+  })
+    .sort({ createdAt: -1 })
+    .limit(20)
+    .populate('items.product', 'name')
+    .lean();
+
+  if (!orders || orders.length === 0) {
+    return res.json({
+      success: true,
+      orders: [],
+      message: 'No orders found matching this phone number.'
+    });
+  }
+
+  const safeOrders = orders.map((ord) => {
+    const firstItem = ord.items?.[0];
+    const itemName = firstItem?.product?.name || firstItem?.name || 'Rerendet Highland Coffee';
+    const totalItems = (ord.items || []).reduce((sum, item) => sum + (item.quantity || 1), 0);
+
+    return {
+      orderNumber: ord.orderNumber,
+      total: ord.total,
+      currency: 'KES',
+      createdAt: ord.createdAt,
+      status: ord.status || (ord.paymentStatus === 'paid' ? 'paid' : 'pending_payment'),
+      paymentStatus: ord.paymentStatus,
+      fulfillmentStatus: ord.fulfillmentStatus,
+      itemCount: totalItems,
+      firstItemName: itemName,
+      hasAdditionalItems: (ord.items || []).length > 1
+    };
+  });
+
+  return res.json({
+    success: true,
+    orders: safeOrders
+  });
+});
+
+// @desc    Simple public status lookup by tracking code (no personal data returned)
+// @route   GET /api/orders/track/by-code/:code
+// @access  Public (rate limited)
+const lookupOrderStatusByCode = asyncHandler(async (req, res) => {
+  const code = String(req.params.code || '').replace(/^#/, '').trim();
+  if (!code || code.length < 3 || code.length > 50) {
+    return res.status(400).json({ success: false, message: 'Please enter a valid tracking code.' });
+  }
+  const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rx = new RegExp(`^${escaped}$`, 'i');
+  const ord = await Order.findOne({ $or: [{ trackingNumber: rx }, { orderNumber: rx }] })
+    .populate('items.product', 'name')
+    .lean();
+
+  if (!ord) {
+    return res.json({ success: true, order: null, message: 'No matching order found for this tracking code.' });
+  }
+
+  const firstItem = ord.items?.[0];
+  const itemName = firstItem?.product?.name || firstItem?.name || 'Rerendet Highland Coffee';
+  const totalItems = (ord.items || []).reduce((sum, item) => sum + (item.quantity || 1), 0);
+
+  return res.json({
+    success: true,
+    order: {
+      orderNumber: ord.orderNumber,
+      trackingNumber: ord.trackingNumber || '',
+      total: ord.total,
+      currency: 'KES',
+      createdAt: ord.createdAt,
+      status: ord.status || (ord.paymentStatus === 'paid' ? 'paid' : 'pending_payment'),
+      paymentStatus: ord.paymentStatus,
+      fulfillmentStatus: ord.fulfillmentStatus,
+      itemCount: totalItems,
+      firstItemName: itemName,
+      hasAdditionalItems: (ord.items || []).length > 1
+    }
+  });
+});
+
+const formatSafeOrderData = (order) => {
+  const contactName = order.contact?.name ||
+    `${order.shippingAddress?.firstName || ''} ${order.shippingAddress?.lastName || ''}`.trim() ||
+    order.user?.name ||
+    'Customer';
+  const contactPhone = order.contact?.phone || order.shippingAddress?.phone || order.user?.phone || '';
+
+  const maskedAddress = {
+    name: contactName,
+    firstName: contactName.split(' ')[0] || 'Customer',
+    lastName: contactName.split(' ').slice(1).join(' ') || '',
+    address: order.shipping?.address || order.shippingAddress?.address || '',
+    county: order.shipping?.county || order.shippingAddress?.county || '',
+    town: order.shipping?.town || order.shippingAddress?.town || order.shippingAddress?.city || '',
+    country: 'Kenya',
+    phone: contactPhone ? (`+${contactPhone.slice(0, 5)}•••${contactPhone.slice(-3)}`) : '•••'
+  };
+
+  const isOrderPaid = order.paymentStatus === 'paid' || order.status === 'paid' || (order.totalPaid > 0 && order.totalPaid >= (order.total || 1));
+
+  return {
     _id: order._id,
     orderNumber: order.orderNumber,
     trackingNumber: order.trackingNumber,
+    status: order.status || (isOrderPaid ? 'paid' : 'pending_payment'),
     orderStatus: order.orderStatus,
     fulfillmentStatus: order.fulfillmentStatus,
     paymentStatus: order.paymentStatus,
     paymentMethod: order.paymentMethod,
     paymentExpiresAt: order.paymentExpiresAt,
     paymentGraceExpiresAt: order.paymentGraceExpiresAt,
-    paymentReporting: order.paymentReporting?.reported ? {
-      reported: true,
+    paymentReporting: (order.paymentReporting?.reported || order.paymentReporting?.lastRejectedCode || (order.paymentReporting?.rejectionCount || 0) > 0) ? {
+      reported: Boolean(order.paymentReporting.reported),
+      reportedMpesaCode: order.paymentReporting.reported ? (order.paymentReporting.reportedMpesaCode || order.paymentReporting.mpesaCode) : null,
+      mpesaCode: order.paymentReporting.reported ? (order.paymentReporting.mpesaCode || order.paymentReporting.reportedMpesaCode) : null,
       reportedAt: order.paymentReporting.reportedAt,
-      customerPhone: order.paymentReporting.customerPhone ? ('***-***-' + order.paymentReporting.customerPhone.slice(-4)) : undefined
+      customerPhone: order.paymentReporting.customerPhone ? ('***-***-' + order.paymentReporting.customerPhone.slice(-4)) : undefined,
+      rejectionCount: order.paymentReporting.rejectionCount || 0,
+      maxAttempts: 3,
+      lastRejectedCode: order.paymentReporting.lastRejectedCode || null,
+      lastRejectionReason: order.paymentReporting.lastRejectionReason || null,
+      rejectedAt: order.paymentReporting.rejectedAt || null
     } : undefined,
     paymentConfirmation: order.paymentConfirmation ? {
+      mpesaCode: order.paymentConfirmation.mpesaCode,
       confirmedAt: order.paymentConfirmation.confirmedAt,
       amountReceived: order.paymentConfirmation.amountReceived
     } : null,
     paymentConfirmations: Array.isArray(order.paymentConfirmations) ? order.paymentConfirmations.map(c => ({
+      mpesaCode: c.mpesaCode,
       amountReceived: c.amountReceived,
       confirmedAt: c.confirmedAt,
-      receiptNumber: c.receiptNumber
+      receiptNumber: c.receiptNumber && /^#?REC-/i.test(String(c.receiptNumber))
+        ? String(c.receiptNumber).replace(/^#/, '').toUpperCase()
+        : resolveReceiptIdentifiers(order).cleanReceiptNo
     })) : [],
-    receipt: (order.receipt && order.receipt.receiptNumber && order.paymentStatus === 'paid') ? {
-      receiptNumber: order.receipt.receiptNumber,
-      issueDate: order.receipt.issueDate,
-      paymentType: order.receipt.paymentType,
+    receipt: isOrderPaid ? {
+      receiptNumber: resolveReceiptIdentifiers(order).cleanReceiptNo,
+      issueDate: order.receipt?.issueDate || order.updatedAt || order.createdAt,
+      paymentType: order.receipt?.paymentType || 'full',
       hasReceipt: true
     } : null,
     items: order.items || [],
+    itemsTotal: order.itemsTotal ?? order.subtotal,
+    discount: order.discount ?? order.discountAmount ?? 0,
     subtotal: order.subtotal,
     deliveryFee: order.deliveryFee ?? order.shippingCost,
     total: order.total,
+    totalPaid: order.totalPaid || 0,
+    outstandingBalance: order.outstandingBalance !== undefined ? order.outstandingBalance : (isOrderPaid ? 0 : order.total),
+    customerDeliveredConfirmed: Boolean(order.customerDeliveredConfirmed),
     trackingHistory: order.trackingHistory,
     estimatedDeliveryDate: order.estimatedDeliveryDate,
+    contact: {
+      name: contactName,
+      phone: maskedAddress.phone
+    },
+    shipping: {
+      county: maskedAddress.county,
+      town: maskedAddress.town,
+      address: maskedAddress.address
+    },
     shippingAddress: maskedAddress,
     createdAt: order.createdAt
   };
+};
 
-  res.json({
+// @desc    Public order tracking (requires guest session, accessToken, or orderNumber + phone)
+// @route   GET /api/orders/track/:id
+// @access  Public (optionalAuth + trackingLimiter)
+const trackOrderPublic = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const cleanId = String(id || '').replace(/^#/, '').trim();
+
+  let order;
+  if (mongoose.Types.ObjectId.isValid(cleanId)) {
+    order = await Order.findById(cleanId).lean();
+  }
+
+  if (!order) {
+    order = await Order.findOne({
+      $or: [
+        { orderNumber: new RegExp(`^#?${cleanId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+        { trackingNumber: cleanId }
+      ]
+    }).lean();
+  }
+
+  // Enforce order access rules: never return an order by ID alone; return identical 404 for not found and not allowed
+  if (!order || !canAccessOrder(order, req)) {
+    return res.status(404).json(ORDER_NOT_FOUND_RESPONSE);
+  }
+
+  // Active Daraja reconciliation for pending STK pushes so tracking screens settle automatically
+  if (order.paymentStatus !== 'paid' && order.orderStatus !== 'cancelled') {
+    try {
+      await reconcileOrderStkIfDue(order);
+      const refreshed = await Order.findById(order._id).lean();
+      if (refreshed) order = refreshed;
+    } catch (_) {}
+  }
+
+  const safeOrderData = formatSafeOrderData(order);
+
+  return res.json({
     success: true,
     data: safeOrderData
+  });
+});
+
+// @desc    Live Server-Sent Events (SSE) Stream for Instant Real-Time Order Tracking
+// @route   GET /api/orders/track/:id/live
+// @access  Public (optionalAuth)
+const streamOrderUpdates = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const cleanId = String(id || '').replace(/^#/, '').trim();
+
+  let order;
+  if (mongoose.Types.ObjectId.isValid(cleanId)) {
+    order = await Order.findById(cleanId).lean();
+  }
+  if (!order) {
+    order = await Order.findOne({
+      $or: [
+        { orderNumber: new RegExp(`^#?${cleanId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+        { trackingNumber: cleanId }
+      ]
+    }).lean();
+  }
+
+  if (!order || !canAccessOrder(order, req)) {
+    return res.status(404).json(ORDER_NOT_FOUND_RESPONSE);
+  }
+
+  // Set SSE Headers
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+
+  const orderNumLower = String(order.orderNumber || '').toLowerCase();
+  const orderIdStr = String(order._id);
+
+  // Send initial state immediately
+  const initialData = formatSafeOrderData(order);
+  res.write(`data: ${JSON.stringify({ type: 'initial', data: initialData })}\n\n`);
+
+  // Listener for real-time broadcasts
+  const onOrderUpdated = async (updatedOrder) => {
+    try {
+      const uOrderNum = String(updatedOrder.orderNumber || '').toLowerCase();
+      const uIdStr = String(updatedOrder._id);
+
+      if (uOrderNum === orderNumLower || uIdStr === orderIdStr) {
+        const fresh = await Order.findById(order._id).lean();
+        if (fresh) {
+          const freshData = formatSafeOrderData(fresh);
+          res.write(`data: ${JSON.stringify({ type: 'update', data: freshData })}\n\n`);
+        }
+      }
+    } catch (e) {
+      console.error('SSE update delivery error:', e);
+    }
+  };
+
+  orderEvents.on('orderUpdated', onOrderUpdated);
+
+  // Heartbeat ping every 20 seconds
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(': heartbeat\n\n');
+    } catch (_) {}
+  }, 20000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    orderEvents.removeListener('orderUpdated', onOrderUpdated);
   });
 });
 
@@ -1674,117 +1707,32 @@ const reportPayment = asyncHandler(async (req, res) => {
     });
   }
 
-  if (order.paymentMethod !== 'paybill') {
-    return res.status(400).json({
-      success: false,
-      message: 'Payment reporting is only applicable to M-Pesa Paybill orders.'
-    });
-  }
-
-  if (order.orderStatus === 'cancelled' || order.paymentStatus === 'expired') {
-    return res.status(400).json({
-      success: false,
-      message: 'This order has expired or been cancelled. Payment cannot be reported.'
-    });
-  }
-
-  if (order.paymentStatus === 'paid') {
-    return res.status(400).json({
-      success: false,
-      message: 'Payment for this order has already been verified and confirmed.'
-    });
-  }
-
-  const cleanCode = (mpesaCode || '').trim().toUpperCase();
-  if (!cleanCode) {
-    return res.status(400).json({
-      success: false,
-      message: 'M-Pesa confirmation code is required to report payment.'
-    });
-  }
-  const cleanPhone = (customerPhone || order.shippingAddress?.phone || '').trim();
-  const cleanNotes = (notes || '').trim();
-
-  // Check if reporting was already sent recently (avoid spam notifications)
-  const isDuplicateReport = order.paymentReporting?.reported &&
-    order.paymentReporting.mpesaCode === cleanCode &&
-    order.paymentReporting.reportedAt &&
-    (Date.now() - new Date(order.paymentReporting.reportedAt).getTime()) < 5 * 60 * 1000;
-
-  const prevReportCount = order.paymentReporting?.reportedCount || 0;
-
-  // Extend review grace window so background expiry job does not cancel during admin review
-  const graceHours = parseInt(process.env.PAYMENT_REVIEW_GRACE_HOURS || process.env.PAYBILL_EXPIRY_GRACE_HOURS, 10) || 24;
-  const newGraceExpiresAt = new Date(Date.now() + graceHours * 60 * 60 * 1000);
-
-  order.paymentReporting = {
-    reported: true,
-    reportedAt: new Date(),
-    mpesaCode: cleanCode || (order.paymentReporting?.mpesaCode || ''),
-    customerPhone: cleanPhone,
-    notes: cleanNotes,
-    reportedCount: prevReportCount + 1
-  };
-
-  order.paymentGraceExpiresAt = newGraceExpiresAt;
-
-  // Update status to payment_reported if still pending
-  if (order.paymentStatus === 'pending') {
-    order.paymentStatus = 'payment_reported';
-  }
-
-  order.orderEvents.push({
-    status: 'PAYMENT_REPORTED',
-    note: `Customer reported payment. M-Pesa Code: ${cleanCode || 'Not provided'}. Phone: ${cleanPhone}`,
-    timestamp: new Date()
+  const result = await handleCustomerPaymentReport({
+    order,
+    mpesaCode,
+    customerPhone,
+    notes,
+    reqUser: req.user,
+    sourceIp: req.ip || req.socket?.remoteAddress || 'unknown'
   });
 
-  await order.save();
-
-  // Notifications (only if not a repeated rapid re-click)
-  if (!isDuplicateReport) {
-    try {
-      // 1. Notify Admin Verification Queue
-      sendPaymentReportedAdminAlert(order, cleanCode).catch(err =>
-        console.error('Failed to send admin payment reported alert:', err.message)
-      );
-
-      // 2. Notify Customer of Report Received (Acknowledgement only, NO receipt issued yet)
-      const customerEmail = order.shippingAddress?.email || order.user?.email;
-      const customerName = order.shippingAddress?.firstName || order.user?.firstName || 'Valued Customer';
-
-      if (customerEmail) {
-        let logoUrl;
-        try {
-          const settings = await Settings.getSettings();
-          logoUrl = settings?.store?.logo;
-        } catch (_) {}
-
-        const emailHtml = getPaymentReportReceivedCustomerEmail(
-          customerName,
-          order.orderNumber,
-          cleanCode,
-          logoUrl,
-          order._id,
-          order.trackingNumber
-        );
-
-        sendEmail({
-          to: customerEmail,
-          subject: `Payment Report Received: Order #${order.orderNumber} - Rerendet Coffee`,
-          html: emailHtml
-        }).catch(err => console.error('Failed to send payment report customer email:', err.message));
-      }
-    } catch (notifErr) {
-      console.error('Error dispatching payment report notifications:', notifErr);
-    }
+  if (!result.success) {
+    return res.status(400).json({
+      success: false,
+      code: result.code || 'INVALID_REPORT',
+      message: result.message
+    });
   }
 
-  res.json({
-    success: true,
-    message: 'Payment report received. Our finance team will verify the transaction against our bank records shortly.',
+  // Broadcast real-time update to active tracking screens
+  broadcastOrderUpdate(order);
+
+  return res.json({
+    success: result.success,
+    message: result.message,
     data: {
-      paymentStatus: order.paymentStatus,
+      paymentStatus: result.status,
+      orderNumber: result.orderNumber,
       paymentReporting: order.paymentReporting,
       paymentGraceExpiresAt: order.paymentGraceExpiresAt
     }
@@ -1867,6 +1815,9 @@ const confirmDeliveryCustomer = asyncHandler(async (req, res) => {
 
   await order.save();
 
+  // Broadcast real-time delivery update
+  broadcastOrderUpdate(order);
+
   // Trigger admin email alert
   try {
     sendCustomerDeliveryConfirmationAdminAlert(order).catch(console.error);
@@ -1909,26 +1860,44 @@ const downloadOrderReceipt = asyncHandler(async (req, res) => {
     });
   }
 
-  // Security check: Must be the customer who placed the order OR an admin
+  // Security check: Must be the customer (via session, accessToken, or account) OR an admin
   const isOwner = req.user && order.user && order.user._id.toString() === req.user._id.toString();
   const isAdmin = req.user && (req.user.role === 'admin' || req.user.role === 'super-admin');
+  const isAuthorized = isOwner || isAdmin || canAccessOrder(order, req);
 
-  if (!isOwner && !isAdmin) {
+  if (!isAuthorized) {
     return res.status(403).json({
       success: false,
       message: 'Unauthorized: You do not have permission to view or download this payment receipt.'
     });
   }
 
-  // Verification check: Receipt is strictly issued ONLY once payment is confirmed by administrator
-  const hasVerifiedPayment = (order.paymentStatus === 'paid' || order.paymentStatus === 'partially_paid') &&
-    order.receipt && order.receipt.receiptNumber;
+  // Verification check: Receipt is issued once payment is confirmed
+  const isPaid = order.paymentStatus === 'paid' || order.paymentStatus === 'partially_paid' || Boolean(order.receipt?.receiptNumber);
 
-  if (!hasVerifiedPayment) {
+  if (!isPaid) {
     return res.status(400).json({
       success: false,
-      message: 'Payment receipt is only generated after an administrator verifies payment.'
+      message: 'Payment receipt is only generated after payment is confirmed.'
     });
+  }
+
+  // Ensure official REC-... receipt number before PDF generation (never an M-Pesa code)
+  const { cleanReceiptNo, transactionRef } = resolveReceiptIdentifiers(order);
+  if (!order.receipt || order.receipt.receiptNumber !== cleanReceiptNo) {
+    if (!order.transactionId && transactionRef) {
+      order.transactionId = transactionRef;
+    }
+    order.receipt = {
+      ...(order.receipt || {}),
+      receiptNumber: cleanReceiptNo,
+      issueDate: order.receipt?.issueDate || new Date(),
+      paymentType: order.receipt?.paymentType || 'full',
+      amountReceived: order.receipt?.amountReceived || order.totalPaid || order.total,
+      outstandingBalance: 0,
+      generatedAt: order.receipt?.generatedAt || new Date()
+    };
+    try { await order.save(); } catch (_) { }
   }
 
   await generateReceiptPDF(order, res);
@@ -2050,9 +2019,13 @@ export {
   getCancelOrderWarning,
   getOrderAggregates,
   updateRoastStage,
+  lookupOrdersByPhone,
+  lookupOrderStatusByCode,
   trackOrderPublic,
   reportPayment,
   confirmDeliveryCustomer,
   downloadOrderReceipt,
-  validateCart
+  validateCart,
+  streamOrderUpdates,
+  formatSafeOrderData
 };

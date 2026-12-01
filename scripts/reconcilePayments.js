@@ -1,277 +1,239 @@
-// scripts/reconcilePayments.js
 /**
- * Payment Reconciliation Job — Pillar 4
- *
- * Runs on a scheduled cron (every 5 minutes via server.js).
- * Finds all orders stuck in paymentStatus: 'pending' for more than 15 minutes
- * and resolves them by querying Safaricom's stkpushquery API.
- *
- * This covers the failure mode where:
- *   - Safaricom's callback was never delivered (network drop)
- *   - The customer closed the browser before our JIT polling ran
- *   - The DLQ exhausted all retries without resolving the order
- *
- * Each outcome is written to PaymentAuditLog for financial reporting.
- * Confirmation emails are enqueued to emailQueue (not sent inline).
+ * Reconciles durable M-Pesa attempts and callback records.
+ * A gateway query without receipt, amount, and phone metadata cannot settle an order.
  */
 
-import mongoose from 'mongoose';
 import Order from '../models/Order.js';
 import PaymentTransaction from '../models/PaymentTransaction.js';
 import { queryMpesaStkStatusService } from '../services/mpesaService.js';
+import {
+  processMpesaCallbackPayload,
+  processPendingMpesaCallbacks
+} from '../services/mpesaPaymentLifecycle.js';
 import { logPaymentEvent } from '../services/paymentAuditService.js';
-import { emailQueue } from '../queues/index.js';
 
-// Orders stuck pending for more than this threshold are eligible for reconciliation
-const PENDING_THRESHOLD_MINUTES = 15;
+const RECONCILIATION_THRESHOLD_MINUTES = 15;
+const REVIEW_AFTER_MINUTES = 60;
+const MAX_ATTEMPTS_PER_RUN = 50;
+const MPESA_FAILURE_CODES = new Set(['1', '1032', '1037', '2001']);
 
-// Process at most this many orders per run to prevent memory/timeout spikes
-const MAX_ORDERS_PER_RUN = 50;
+const buildCallbackPayload = (attempt, queryResult, callbackMetadata) => ({
+  Body: {
+    stkCallback: {
+      MerchantRequestID: attempt.merchantRequestId,
+      CheckoutRequestID: attempt.checkoutRequestId,
+      ResultCode: 0,
+      ResultDesc: queryResult.ResultDesc || 'Confirmed by M-Pesa status query',
+      CallbackMetadata: callbackMetadata
+    }
+  }
+});
 
-// Safaricom result codes that represent definitive failure (not transient)
-const MPESA_FAILURE_CODES = new Set(['1032', '1037', '2001', '9002']);
-
-/**
- * runPaymentReconciliation
- *
- * The main exported function. Called by the cron scheduler in server.js.
- * Designed to be idempotent — safe to call multiple times concurrently
- * (each order is updated atomically).
- */
 export const runPaymentReconciliation = async () => {
-  const startTime = Date.now();
-  const thresholdDate = new Date(Date.now() - PENDING_THRESHOLD_MINUTES * 60 * 1000);
+  const startedAt = Date.now();
+  const now = new Date();
+  const queryBefore = new Date(now.getTime() - RECONCILIATION_THRESHOLD_MINUTES * 60 * 1000);
+  const reviewAfter = new Date(now.getTime() - REVIEW_AFTER_MINUTES * 60 * 1000);
+  let callbackSummary = { scanned: 0, processed: 0, failed: 0 };
 
-  console.log(
-    `🔄 [Reconciler] Starting payment reconciliation run at ${new Date().toISOString()}`
-  );
-  console.log(
-    `   Scanning orders pending > ${PENDING_THRESHOLD_MINUTES} minutes (before ${thresholdDate.toISOString()})`
-  );
-
-  let eligibleOrders;
   try {
-    eligibleOrders = await Order.find({
-      paymentStatus: 'pending',
-      paymentMethod: { $regex: /mpesa/i }, // Only M-Pesa orders need Daraja reconciliation
-      createdAt: { $lt: thresholdDate },
-      transactionId: { $exists: true, $ne: null, $ne: '' } // Must have a CheckoutRequestID
-    })
-      .select('_id orderNumber transactionId paymentStatus paymentMethod createdAt shippingAddress user')
-      .limit(MAX_ORDERS_PER_RUN)
-      .lean();
-  } catch (dbErr) {
-    console.error('❌ [Reconciler] Failed to query eligible orders:', dbErr.message);
-    return;
+    callbackSummary = await processPendingMpesaCallbacks({ limit: MAX_ATTEMPTS_PER_RUN });
+  } catch (error) {
+    console.error('M-Pesa callback inbox reconciliation failed:', error.message);
   }
 
-  if (!eligibleOrders || eligibleOrders.length === 0) {
-    console.log('✅ [Reconciler] No stale pending M-Pesa orders found. Run complete.');
-    return;
-  }
-
-  console.log(
-    `📋 [Reconciler] Found ${eligibleOrders.length} stale pending order(s) to reconcile`
-  );
+  const attempts = await PaymentTransaction.find({
+    provider: 'MPESA',
+    isActive: true,
+    status: { $in: ['INITIATING', 'PENDING', 'UNKNOWN'] },
+    createdAt: { $lt: queryBefore }
+  })
+    .sort({ createdAt: 1 })
+    .limit(MAX_ATTEMPTS_PER_RUN)
+    .select('_id order checkoutRequestId merchantRequestId status expectedAmount amount phoneNumber createdAt lastQueriedAt');
 
   let resolved = 0;
   let failed = 0;
+  let needsReview = 0;
   let skipped = 0;
 
-  for (const orderSnap of eligibleOrders) {
-    const { _id: orderId, orderNumber, transactionId: checkoutRequestId } = orderSnap;
+  for (const attempt of attempts) {
+    const ageMinutes = (Date.now() - new Date(attempt.createdAt).getTime()) / 60_000;
+
+    if (attempt.status === 'INITIATING' || !attempt.checkoutRequestId) {
+      if (ageMinutes >= 2) {
+        await PaymentTransaction.updateOne(
+          { _id: attempt._id, status: 'INITIATING', isActive: true },
+          {
+            $set: {
+              status: 'RECONCILIATION_REQUIRED',
+              reconciliationState: 'INITIATION_UNCERTAIN',
+              reconciliationNote: 'The STK request may have been accepted but its identifiers were not recorded. Verify with Safaricom before retrying.'
+            }
+          }
+        );
+        needsReview++;
+      } else {
+        skipped++;
+      }
+      continue;
+    }
+
+    const claimedAttempt = await PaymentTransaction.findOneAndUpdate(
+      {
+        _id: attempt._id,
+        isActive: true,
+        status: { $in: ['PENDING', 'UNKNOWN'] },
+        $or: [
+          { lastQueriedAt: null },
+          { lastQueriedAt: { $lte: queryBefore } }
+        ]
+      },
+      { $set: { lastQueriedAt: new Date() } },
+      { new: true }
+    );
+    if (!claimedAttempt) {
+      skipped++;
+      continue;
+    }
 
     try {
-      console.log(
-        `   🔍 Querying Safaricom for Order #${orderNumber} | CheckoutID: ${checkoutRequestId}`
-      );
+      const queryResult = await queryMpesaStkStatusService(attempt.checkoutRequestId);
+      const resultCode = String(queryResult?.ResultCode ?? '');
+      const callbackMetadata =
+        queryResult?.Body?.stkCallback?.CallbackMetadata ||
+        queryResult?.CallbackMetadata;
 
-      // ── Query Safaricom Daraja ─────────────────────────────────────────────
-      let queryResult;
-      try {
-        queryResult = await queryMpesaStkStatusService(checkoutRequestId);
-      } catch (queryErr) {
-        console.warn(
-          `   ⚠️ [Reconciler] Daraja query failed for Order #${orderNumber}: ${queryErr.message}`
+      if (resultCode === '0') {
+        if (Array.isArray(callbackMetadata?.Item)) {
+          await processMpesaCallbackPayload(
+            buildCallbackPayload(attempt, queryResult, callbackMetadata),
+            'daraja-reconciliation-query'
+          );
+          resolved++;
+        } else {
+          const note = 'Daraja reports the request completed but did not return the receipt and amount details required for automatic settlement.';
+          await PaymentTransaction.updateOne(
+            { _id: attempt._id, isActive: true },
+            {
+              $set: {
+                status: 'RECONCILIATION_REQUIRED',
+                reconciliationState: 'REVIEW',
+                reconciliationNote: note,
+                resultCode: 0,
+                resultDesc: queryResult.ResultDesc || null
+              }
+            }
+          );
+          logPaymentEvent({
+            event: 'PAYMENT_REVIEW_REQUIRED',
+            checkoutRequestId: attempt.checkoutRequestId,
+            orderId: attempt.order,
+            provider: 'MPESA',
+            resultCode: 0,
+            resultDesc: queryResult.ResultDesc,
+            error: note
+          });
+          needsReview++;
+        }
+      } else if (MPESA_FAILURE_CODES.has(resultCode)) {
+        const status = resultCode === '1032' ? 'CANCELLED' : 'FAILED';
+        await PaymentTransaction.updateOne(
+          { _id: attempt._id, isActive: true },
+          {
+            $set: {
+              status,
+              isActive: false,
+              processedAt: new Date(),
+              resultCode: Number(resultCode),
+              resultDesc: queryResult.ResultDesc || null
+            }
+          }
         );
+        if (attempt.order) {
+          await Order.updateOne(
+            { _id: attempt.order, paymentStatus: { $ne: 'paid' } },
+            {
+              $push: {
+                orderEvents: {
+                  status: 'PAYMENT_ATTEMPT_FAILED',
+                  note: `M-Pesa attempt ${attempt._id} definitively failed during reconciliation: ${queryResult.ResultDesc || resultCode}`,
+                  timestamp: new Date()
+                }
+              }
+            }
+          );
+        }
         logPaymentEvent({
-          event: 'RECONCILIATION_QUERY_FAILED',
-          checkoutRequestId,
-          orderId,
-          orderNumber,
+          event: 'PAYMENT_ATTEMPT_FAILED',
+          checkoutRequestId: attempt.checkoutRequestId,
+          orderId: attempt.order,
           provider: 'MPESA',
-          error: queryErr.message,
-          metadata: { reconcilerRun: new Date().toISOString() }
+          resultCode: Number(resultCode),
+          resultDesc: queryResult.ResultDesc
         });
+        failed++;
+      } else if (ageMinutes >= REVIEW_AFTER_MINUTES) {
+        const note = `M-Pesa status remained unresolved after ${Math.floor(ageMinutes)} minutes. Verify the merchant statement before retrying or releasing the order.`;
+        await PaymentTransaction.updateOne(
+          { _id: attempt._id, isActive: true },
+          {
+            $set: {
+              status: 'RECONCILIATION_REQUIRED',
+              reconciliationState: 'REVIEW',
+              reconciliationNote: note,
+              resultCode: Number.isFinite(Number(resultCode)) ? Number(resultCode) : null,
+              resultDesc: queryResult.ResultDesc || null
+            }
+          }
+        );
+        needsReview++;
+      } else {
         skipped++;
-        continue;
       }
-
-      const resultCode = queryResult.ResultCode?.toString();
-      const resultDesc = queryResult.ResultDesc || '';
-
-      // ── Open a Mongoose session for atomic writes ──────────────────────────
-      const session = await mongoose.startSession();
-
-      try {
-        await session.withTransaction(async () => {
-          // Re-fetch the order inside the transaction to get the latest state
-          const order = await Order.findById(orderId).session(session);
-
-          if (!order || order.paymentStatus !== 'pending') {
-            // Race condition: order was resolved by a concurrent webhook — skip
-            console.log(
-              `   ℹ️ [Reconciler] Order #${orderNumber} already resolved (${order?.paymentStatus || 'not found'}) — skipping`
-            );
-            skipped++;
-            return;
-          }
-
-          if (resultCode === '0') {
-            // ── Payment confirmed by Safaricom ───────────────────────────────
-            const receiptItem = queryResult.CallbackMetadata?.Item?.find(
-              (i) => i.Name === 'MpesaReceiptNumber'
-            );
-            const amountItem = queryResult.CallbackMetadata?.Item?.find(
-              (i) => i.Name === 'Amount'
-            );
-            const mpesaReceipt = receiptItem?.Value || checkoutRequestId;
-            const amount = amountItem?.Value || 0;
-
-            order.paymentStatus = 'paid';
-            order.transactionId = mpesaReceipt;
-            order.orderEvents.push({
-              status: 'PAYMENT_CONFIRMED',
-              note: `M-Pesa payment reconciled by scheduled job. Receipt: ${mpesaReceipt}. Amount: KES ${amount}`,
-              user: null
-            });
-            await order.save({ session });
-
-            // Update or create the PaymentTransaction record
-            await PaymentTransaction.findOneAndUpdate(
-              { idempotencyKey: checkoutRequestId, provider: 'MPESA' },
-              {
-                $set: {
-                  transactionId: mpesaReceipt,
-                  status: 'SUCCESS',
-                  amount,
-                  processedAt: new Date(),
-                  metadata: {
-                    checkoutRequestId,
-                    resultDesc,
-                    resolvedBy: 'reconciler'
-                  }
-                }
-              },
-              { upsert: true, session }
-            );
-
-            console.log(
-              `   ✅ [Reconciler] Order #${orderNumber} resolved → PAID (Receipt: ${mpesaReceipt})`
-            );
-            resolved++;
-
-            // Enqueue confirmation email (Pillar 6 — decoupled, non-blocking)
-            emailQueue
-              .add('orderConfirmation', {
-                orderId: order._id.toString(),
-                orderNumber: order.orderNumber
-              })
-              .catch((err) =>
-                console.error(
-                  `   ⚠️ [Reconciler] Email enqueue failed for Order #${orderNumber}:`,
-                  err.message
-                )
-              );
-
-            logPaymentEvent({
-              event: 'RECONCILIATION_RESOLVED',
-              checkoutRequestId,
-              mpesaReceiptNumber: mpesaReceipt,
-              orderId: order._id,
-              orderNumber: order.orderNumber,
-              amount,
-              provider: 'MPESA',
-              resultCode: 0,
-              resultDesc,
-              processingDurationMs: Date.now() - startTime,
-              metadata: { resolvedBy: 'reconciler' }
-            });
-          } else if (MPESA_FAILURE_CODES.has(resultCode)) {
-            // ── Definitive failure from Safaricom ────────────────────────────
-            order.paymentStatus = 'failed';
-            order.orderEvents.push({
-              status: 'PAYMENT_FAILED',
-              note: `M-Pesa payment definitively failed during reconciliation: ${resultDesc} (Code: ${resultCode})`,
-              user: null
-            });
-            await order.save({ session });
-
-            await PaymentTransaction.findOneAndUpdate(
-              { idempotencyKey: checkoutRequestId, provider: 'MPESA' },
-              {
-                $set: {
-                  status: 'FAILED',
-                  processedAt: new Date(),
-                  metadata: {
-                    checkoutRequestId,
-                    resultCode,
-                    resultDesc,
-                    resolvedBy: 'reconciler'
-                  }
-                }
-              },
-              { upsert: true, session }
-            );
-
-            console.log(
-              `   ❌ [Reconciler] Order #${orderNumber} resolved → FAILED (Code: ${resultCode} — ${resultDesc})`
-            );
-            failed++;
-
-            logPaymentEvent({
-              event: 'ORDER_FAILED',
-              checkoutRequestId,
-              orderId: order._id,
-              orderNumber: order.orderNumber,
-              provider: 'MPESA',
-              resultCode: parseInt(resultCode, 10),
-              resultDesc,
-              metadata: { resolvedBy: 'reconciler' }
-            });
-          } else {
-            // Unknown / transient result code — leave pending, reconciler will retry next run
-            console.log(
-              `   ⏳ [Reconciler] Order #${orderNumber} returned non-terminal code ${resultCode} (${resultDesc}) — leaving pending`
-            );
-            skipped++;
-          }
-        });
-      } finally {
-        session.endSession();
-      }
-    } catch (err) {
-      console.error(
-        `   ❌ [Reconciler] Unexpected error processing Order #${orderNumber}:`,
-        err.message
+    } catch (error) {
+      console.warn(
+        `M-Pesa reconciliation query failed for attempt ${attempt._id}:`,
+        error.message
       );
+      if (ageMinutes >= REVIEW_AFTER_MINUTES) {
+        await PaymentTransaction.updateOne(
+          { _id: attempt._id, isActive: true },
+          {
+            $set: {
+              status: 'RECONCILIATION_REQUIRED',
+              reconciliationState: 'REVIEW',
+              reconciliationNote: 'Daraja status could not be retrieved. Verify the merchant statement before retrying or releasing the order.'
+            }
+          }
+        );
+        needsReview++;
+      } else {
+        skipped++;
+      }
       logPaymentEvent({
         event: 'RECONCILIATION_QUERY_FAILED',
-        checkoutRequestId,
-        orderId,
-        orderNumber,
+        checkoutRequestId: attempt.checkoutRequestId,
+        orderId: attempt.order,
         provider: 'MPESA',
-        error: err.message,
-        metadata: { unhandled: true, reconcilerRun: new Date().toISOString() }
+        error: error.message
       });
-      skipped++;
     }
   }
 
-  const durationMs = Date.now() - startTime;
-  console.log(
-    `✅ [Reconciler] Run complete in ${durationMs}ms | Resolved: ${resolved} | Failed: ${failed} | Skipped: ${skipped}`
-  );
+  const result = {
+    processedCallbacks: callbackSummary.processed,
+    scannedCallbacks: callbackSummary.scanned,
+    failedCallbacks: callbackSummary.failed,
+    scanned: attempts.length,
+    resolved,
+    failed,
+    needsReview,
+    skipped,
+    durationMs: Date.now() - startedAt
+  };
+  console.log('M-Pesa reconciliation complete:', result);
+  return result;
 };
 
 export default runPaymentReconciliation;

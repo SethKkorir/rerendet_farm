@@ -26,6 +26,7 @@ const PaymentsManagement = () => {
     failed: 0,
     totalVolume: 0
   });
+  const [paymentAttention, setPaymentAttention] = useState({ callbackCount: 0, callbacks: [] });
 
   // State for Reconciliation
   const [reconReport, setReconReport] = useState(null);
@@ -46,6 +47,7 @@ const PaymentsManagement = () => {
       if (res.data.success) {
         setTransactions(res.data.data.transactions || []);
         setTotalPages(res.data.data.pages || 1);
+        setPaymentAttention(res.data.data.attention || { callbackCount: 0, callbacks: [] });
         
         // Calculate frontend metrics from response or set defaults
         const statsData = res.data.data.stats || {
@@ -100,8 +102,13 @@ const PaymentsManagement = () => {
       case 'PAID':
         return 'badge-success';
       case 'PENDING':
+      case 'INITIATING':
+      case 'PROCESSING':
+      case 'UNKNOWN':
+      case 'RECONCILIATION_REQUIRED':
         return 'badge-pending';
       case 'FAILED':
+      case 'CANCELLED':
         return 'badge-failed';
       default:
         return 'badge-secondary';
@@ -142,6 +149,20 @@ const PaymentsManagement = () => {
 
       {activeTab === 'logs' ? (
         <>
+          {paymentAttention.callbackCount > 0 && (
+            <div role="alert" style={{ margin: '1rem 0', padding: '1rem', borderRadius: '10px', background: '#fff7ed', color: '#9a3412' }}>
+              <strong>{paymentAttention.callbackCount} M-Pesa callback(s) need reconciliation.</strong>
+              <ul style={{ margin: '0.5rem 0 0', paddingLeft: '1.25rem' }}>
+                {paymentAttention.callbacks.map((callback) => (
+                  <li key={callback._id}>
+                    {callback.checkoutRequestId} — {callback.status}
+                    {callback.lastError ? `: ${callback.lastError}` : ''}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {/* Quick Stats Grid */}
           <div className="pm-stats-grid">
             <div className="pm-stat-card">
@@ -212,7 +233,10 @@ const PaymentsManagement = () => {
                   <option value="">All Statuses</option>
                   <option value="SUCCESS">SUCCESS</option>
                   <option value="PENDING">PENDING</option>
+                  <option value="INITIATING">INITIATING</option>
                   <option value="FAILED">FAILED</option>
+                  <option value="CANCELLED">CANCELLED</option>
+                  <option value="RECONCILIATION_REQUIRED">RECONCILIATION REQUIRED</option>
                 </select>
               </div>
 
@@ -264,7 +288,7 @@ const PaymentsManagement = () => {
                   {transactions.map((tx) => (
                     <tr key={tx._id} className="pm-row">
                       <td className="pm-cell-ref">
-                        <span className="ref-tx-id">{tx.transactionId || 'N/A'}</span>
+                        <span className="ref-tx-id">{tx.mpesaReceiptNumber || tx.checkoutRequestId || tx.transactionId || 'N/A'}</span>
                         <span className="ref-id-lbl">Ledger ID: {tx._id}</span>
                       </td>
                       <td className="pm-cell-order">
@@ -292,6 +316,9 @@ const PaymentsManagement = () => {
                         <span className={`pm-badge ${getStatusBadgeClass(tx.status)}`}>
                           {tx.status}
                         </span>
+                        {tx.reconciliationNote && (
+                          <span className="ref-id-lbl">{tx.reconciliationNote}</span>
+                        )}
                       </td>
                       <td className="pm-cell-time">
                         {new Date(tx.createdAt).toLocaleString()}

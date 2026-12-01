@@ -1,4 +1,4 @@
-// utils/invoiceGenerator.js — Premium minimalist PDF Invoice
+// utils/invoiceGenerator.js — PDF invoice, same visual language as the customer receipt
 import PDFDocument from 'pdfkit';
 import fs from 'fs';
 import path from 'path';
@@ -8,305 +8,199 @@ import Settings from '../models/Settings.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-/**
- * Formats a Date object to "Day Month Year" (e.g., "16 June 2025")
- */
-const formatDate = (dateInput) => {
-    try {
-        const d = new Date(dateInput);
-        if (isNaN(d.getTime())) return '—';
-        const day = d.getDate();
-        const months = [
-            'January', 'February', 'March', 'April', 'May', 'June',
-            'July', 'August', 'September', 'October', 'November', 'December'
-        ];
-        const month = months[d.getMonth()];
-        const year = d.getFullYear();
-        return `${day} ${month} ${year}`;
-    } catch {
-        return '—';
-    }
+const INK = '#18181B';
+const MUTED = '#6B6B70';
+const LINE = '#E5E5E1';
+const TINT = '#F7F7F5';
+const BAND = '#FAFAF8';
+
+const formatDate = (input) => {
+  const d = new Date(input);
+  if (isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 };
+const kes = (n) => `KES ${(Number(n) || 0).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /**
  * generateInvoice(order, res?)
- * - streams PDF to res if provided
- * - resolves Buffer otherwise (for email attachments)
+ * - streams the PDF to res if provided
+ * - otherwise resolves a Buffer (for email attachments)
  */
 export const generateInvoice = (order, res = null) => {
-    return new Promise(async (resolve, reject) => {
-        try {
-            // A4 page dimensions
-            const W = 595.28;
-            const H = 841.89;
-            const M = 50; // margin
+  return new Promise(async (resolve, reject) => {
+    try {
+      const W = 595.28;
+      const H = 841.89;
+      const M = 44;
+      const contentW = W - M * 2;
 
-            // Fetch dynamic store settings
-            let storeAddress = 'Bomet, Kenya';
-            let storeEmail = 'orders@rerendetcoffee.com';
-            try {
-                const settings = await Settings.getSettings();
-                if (settings && settings.store) {
-                    if (settings.store.address) {
-                        storeAddress = settings.store.address;
-                        // Defensively ensure Nairobi is mapped to Bomet if still returned
-                        if (storeAddress === 'Nairobi, Kenya') {
-                            storeAddress = 'Bomet, Kenya';
-                        }
-                    }
-                    if (settings.store.email) {
-                        storeEmail = settings.store.email;
-                    }
-                }
-            } catch (err) {
-                console.error("Error fetching settings in invoiceGenerator:", err);
-            }
-
-            // Resolve logo path
-            let resolvedLogoPath = null;
-            try {
-                const possiblePaths = [
-                    path.join(__dirname, '..', 'client', 'public', 'rerendet-logo.png'),
-                    path.join(process.cwd(), 'client', 'public', 'rerendet-logo.png')
-                ];
-                for (const p of possiblePaths) {
-                    if (fs.existsSync(p)) {
-                        resolvedLogoPath = p;
-                        break;
-                    }
-                }
-            } catch (err) {
-                console.error("Error resolving logo path in invoiceGenerator:", err);
-            }
-
-            const doc = new PDFDocument({ size: 'A4', margin: M, bufferPages: true });
-            const buffers = [];
-
-            if (res) {
-                res.setHeader('Content-Type', 'application/pdf');
-                res.setHeader('Content-Disposition', `attachment; filename="Rerendet-Invoice-${order.orderNumber}.pdf"`);
-                doc.pipe(res);
-            } else {
-                doc.on('data', chunk => buffers.push(chunk));
-                doc.on('end', () => resolve(Buffer.concat(buffers)));
-            }
-
-            // ── Draw background on all pages ────────────────────────
-            const drawPageBackground = () => {
-                doc.rect(0, 0, W, H).fill('#F5F4EE');
-            };
-
-            // Draw on first page
-            drawPageBackground();
-
-            // Set up listener for subsequent pages (if table overflows)
-            doc.on('pageAdded', () => {
-                drawPageBackground();
-            });
-
-            // ── Top Logo & Title ────────────────────────────────────
-            if (resolvedLogoPath) {
-                doc.image(resolvedLogoPath, M, 40, { width: 70 });
-            } else {
-                doc.font('Times-Roman').fontSize(36).fillColor('#A88A44').text('RC', M, 40);
-            }
-
-            // Bold serif "INVOICE" title on the top right
-            doc.font('Times-Roman').fontSize(36).fillColor('#1C1C1C')
-               .text('INVOICE', M, 50, { align: 'right', width: W - M * 2 });
-
-            // ── Billed To & Invoice Metadata ────────────────────────
-            const metaY = 135;
-
-            // Billed To Column (Left)
-            doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#1C1C1C')
-               .text('BILLED TO:', M, metaY, { characterSpacing: 0.8 });
-
-            const addr = order.shippingAddress || {};
-            const clientName = `${addr.firstName || ''} ${addr.lastName || ''}`.trim() || (order.user?.firstName ? `${order.user.firstName} ${order.user.lastName}`.trim() : 'Valued Customer');
-            const clientPhone = addr.phone || order.user?.phone || '—';
-            
-            // Build full address lines dynamically
-            const addressLine1 = addr.address || 'Direct Order / Store Collection';
-            const cityCountyStr = [addr.town || addr.city, addr.county].filter(Boolean).join(', ');
-            const addressLine2 = [cityCountyStr, addr.postalCode].filter(Boolean).join(' ');
-            const addressLine3 = addr.country || 'Kenya';
-
-            doc.font('Helvetica').fontSize(10).fillColor('#1C1C1C')
-               .text(clientName, M, metaY + 16, { lineGap: 3 })
-               .fillColor('#555555')
-               .text(clientPhone)
-               .text(addressLine1)
-               .text(addressLine2)
-               .text(addressLine3);
-
-            // Invoice Details Column (Right)
-            doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#1C1C1C')
-               .text(`Invoice No. ${order.orderNumber || '—'}`, M, metaY, { align: 'right', width: W - M * 2 });
-            doc.font('Helvetica').fontSize(9.5).fillColor('#555555')
-               .text(formatDate(order.createdAt || new Date()), M, metaY + 16, { align: 'right', width: W - M * 2 });
-            if (order.trackingNumber) {
-              doc.font('Helvetica-Bold').fontSize(9).fillColor('#1E3D2F')
-                 .text(`Tracking ID: ${order.trackingNumber}`, M, metaY + 30, { align: 'right', width: W - M * 2 });
-            }
-
-            // ── Table Content ───────────────────────────────────────
-            const tableTopY = 225;
-
-            // Table Header Line
-            doc.moveTo(M, tableTopY).lineTo(W - M, tableTopY).strokeColor('#D1CFC9').lineWidth(0.8).stroke();
-
-            // Header labels
-            doc.font('Helvetica-Bold').fontSize(9).fillColor('#1C1C1C');
-            doc.text('Item', M, tableTopY + 10);
-            doc.text('Quantity', 320, tableTopY + 10, { width: 50, align: 'right' });
-            doc.text('Unit Price', 380, tableTopY + 10, { width: 80, align: 'right' });
-            doc.text('Total', 470, tableTopY + 10, { width: 75, align: 'right' });
-
-            // Table Header Bottom Line
-            doc.moveTo(M, tableTopY + 25).lineTo(W - M, tableTopY + 25).strokeColor('#D1CFC9').lineWidth(0.5).stroke();
-
-            // Table rows
-            let rowY = tableTopY + 35;
-            doc.font('Helvetica').fontSize(9.5);
-
-            const items = order.items || [];
-            items.forEach((item) => {
-                // Check if page needs to break (safety margin)
-                if (rowY > H - 180) {
-                    doc.addPage();
-                    rowY = M + 20;
-                    
-                    // Re-draw minimal header on new page for professional look
-                    doc.moveTo(M, rowY).lineTo(W - M, rowY).strokeColor('#D1CFC9').lineWidth(0.8).stroke();
-                    doc.font('Helvetica-Bold').fontSize(9).fillColor('#1C1C1C');
-                    doc.text('Item', M, rowY + 10);
-                    doc.text('Quantity', 320, rowY + 10, { width: 50, align: 'right' });
-                    doc.text('Unit Price', 380, rowY + 10, { width: 80, align: 'right' });
-                    doc.text('Total', 470, rowY + 10, { width: 75, align: 'right' });
-                    doc.moveTo(M, rowY + 25).lineTo(W - M, rowY + 25).strokeColor('#D1CFC9').lineWidth(0.5).stroke();
-                    rowY += 35;
-                }
-
-                const qty = item.quantity || 1;
-                const price = item.price || 0;
-                const lineTotal = price * qty;
-
-                doc.font('Helvetica').fillColor('#1C1C1C');
-                // Support multi-line wrapping for long names cleanly
-                doc.text(item.name || 'Premium Product', M, rowY, { width: 260 });
-                doc.text(qty.toString(), 320, rowY, { width: 50, align: 'right' });
-                doc.text(`KSh ${price.toLocaleString()}`, 380, rowY, { width: 80, align: 'right' });
-                doc.text(`KSh ${lineTotal.toLocaleString()}`, 470, rowY, { width: 75, align: 'right' });
-
-                rowY += 35;
-
-                // Thin divider between rows
-                doc.moveTo(M, rowY - 10).lineTo(W - M, rowY - 10).strokeColor('#D1CFC9').lineWidth(0.3).stroke();
-            });
-
-            // Clean spacing adjustment after final row
-            let currentY = rowY;
-
-            // ── Totals block ────────────────────────────────────────
-            // Subtotal
-            doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#1C1C1C').text('Subtotal', 350, currentY, { width: 110, align: 'right' });
-            doc.font('Helvetica').fontSize(9.5).fillColor('#1C1C1C').text(`KSh ${(order.subtotal || 0).toLocaleString()}`, 470, currentY, { width: 75, align: 'right' });
-            currentY += 20;
-
-            // Shipping
-            if ((order.shippingCost || 0) > 0) {
-                doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#1C1C1C').text('Shipping', 350, currentY, { width: 110, align: 'right' });
-                doc.font('Helvetica').fontSize(9.5).fillColor('#1C1C1C').text(`KSh ${(order.shippingCost || 0).toLocaleString()}`, 470, currentY, { width: 75, align: 'right' });
-                currentY += 20;
-            }
-
-            // Discount
-            if ((order.discountAmount || 0) > 0) {
-                doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#1C1C1C').text('Discount', 350, currentY, { width: 110, align: 'right' });
-                doc.font('Helvetica').fontSize(9.5).fillColor('#1C1C1C').text(`-KSh ${(order.discountAmount || 0).toLocaleString()}`, 470, currentY, { width: 75, align: 'right' });
-                currentY += 20;
-            }
-
-            // Tax
-            const taxRate = order.tax > 0 ? '16%' : '0%';
-            doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#1C1C1C').text(`Tax (${taxRate})`, 350, currentY, { width: 110, align: 'right' });
-            doc.font('Helvetica').fontSize(9.5).fillColor('#1C1C1C').text(`KSh ${(order.tax || 0).toLocaleString()}`, 470, currentY, { width: 75, align: 'right' });
-            currentY += 15;
-
-            // Line above total
-            doc.moveTo(350, currentY).lineTo(W - M, currentY).strokeColor('#D1CFC9').lineWidth(0.5).stroke();
-            currentY += 10;
-
-            // Grand Total
-            doc.font('Helvetica-Bold').fontSize(14).fillColor('#1C1C1C').text('Total', 350, currentY, { width: 110, align: 'right' });
-            doc.font('Helvetica-Bold').fontSize(14).fillColor('#1C1C1C').text(`KSh ${(order.total || 0).toLocaleString()}`, 470, currentY - 2, { width: 75, align: 'right' });
-            currentY += 22;
-
-            // Line below total
-            doc.moveTo(350, currentY).lineTo(W - M, currentY).strokeColor('#D1CFC9').lineWidth(0.5).stroke();
-
-            // ── Thank You Message ───────────────────────────────────
-            const thankYouY = currentY + 30;
-            doc.font('Helvetica').fontSize(16).fillColor('#1C1C1C').text('Thank you!', M, thankYouY);
-
-            // ── Footer Section (Payment Information & Signature) ────
-            // Defensively position to avoid overlaps on long orders
-            const footerY = Math.max(H - 160, currentY + 70);
-
-            // Left side: Payment Info
-            doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#1C1C1C')
-               .text('PAYMENT INFORMATION', M, footerY, { characterSpacing: 0.8 });
-
-            doc.font('Helvetica').fontSize(9.5).fillColor('#555555');
-            const pmLabel = { mpesa: 'M-Pesa Express', card: 'Credit/Debit Card', cod: 'Cash on Delivery' };
-            const paymentMethodText = pmLabel[order.paymentMethod?.toLowerCase()] || order.paymentMethod?.toUpperCase() || 'Direct Payment';
-            
-            const paymentY = footerY + 16;
-            doc.text(paymentMethodText, M, paymentY);
-
-            if (order.paymentMethod?.toLowerCase() === 'mpesa') {
-                doc.text('Business Paybill: 174379', M, paymentY + 14);
-                doc.text(`Account No: ${order.orderNumber || '—'}`, M, paymentY + 28);
-            } else {
-                doc.text('Recipient: Rerendet Coffee Ltd', M, paymentY + 14);
-                if (order.transactionId) {
-                    doc.text(`Txn Ref: ${order.transactionId}`, M, paymentY + 28);
-                } else if (order.manualTransactionId) {
-                    doc.text(`M-Pesa Ref: ${order.manualTransactionId}`, M, paymentY + 28);
-                } else {
-                    doc.text(`Ref: #${order.orderNumber || '—'}`, M, paymentY + 28);
-                }
-            }
-            
-            // Payment Status & Pay By
-            const isPaid = order.paymentStatus === 'paid';
-            if (isPaid) {
-                doc.fillColor('#059669').font('Helvetica-Bold').text('Payment Status: Paid', M, paymentY + 42);
-            } else {
-                const payByDate = new Date(order.createdAt || Date.now());
-                payByDate.setDate(payByDate.getDate() + 14); // 14-day payment window
-                doc.fillColor('#B45309').text(`Pay by: ${formatDate(payByDate)}`, M, paymentY + 42);
-            }
-
-            // Right side: Corporate Signature & Address
-            doc.font('Times-Bold').fontSize(14).fillColor('#1C1C1C')
-               .text('Rerendet Coffee Ltd.', 300, footerY + 14, { width: 245, align: 'right' });
-
-            doc.font('Helvetica').fontSize(9).fillColor('#555555')
-               .text(storeAddress, 300, footerY + 32, { width: 245, align: 'right' })
-               .text(storeEmail, 300, footerY + 44, { width: 245, align: 'right' });
-
-            // ── Finish PDF ──────────────────────────────────────────
-            doc.end();
-            if (!res) doc.on('error', reject);
-
-        } catch (err) {
-            console.error('❌ Invoice generation error:', err);
-            if (res && !res.headersSent) res.status(500).send('Error generating invoice');
-            else reject(err);
+      let storeName = 'Rerendet Coffee';
+      let storeAddress = 'Bomet, Kenya';
+      let storeEmail = 'info@rerendetcoffee.com';
+      let storePhone = '';
+      let paybill = process.env.PAYBILL_NUMBER || '516600';
+      let paybillAccount = process.env.PAYBILL_ACCOUNT || '934558';
+      try {
+        const settings = await Settings.getSettings();
+        if (settings?.store) {
+          storeName = settings.store.name || storeName;
+          if (settings.store.address && settings.store.address !== 'Nairobi, Kenya') storeAddress = settings.store.address;
+          storeEmail = settings.store.email || storeEmail;
+          storePhone = settings.store.phone || '';
         }
-    });
+        paybill = settings?.payment?.mpesaPaybillNumber || paybill;
+        paybillAccount = process.env.PAYBILL_ACCOUNT || settings?.payment?.mpesaPaybillAccount || paybillAccount;
+      } catch (err) {
+        console.error('Error fetching settings in invoiceGenerator:', err.message);
+      }
+
+      let logoPath = null;
+      for (const p of [
+        path.join(__dirname, '..', 'client', 'public', 'rerendet-logo.png'),
+        path.join(process.cwd(), 'client', 'public', 'rerendet-logo.png')
+      ]) {
+        if (fs.existsSync(p)) { logoPath = p; break; }
+      }
+
+      const doc = new PDFDocument({ size: 'A4', margin: M, bufferPages: true });
+      const buffers = [];
+      if (res) {
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="Rerendet-Invoice-${order.orderNumber}.pdf"`);
+        doc.pipe(res);
+      } else {
+        doc.on('data', (c) => buffers.push(c));
+        doc.on('end', () => resolve(Buffer.concat(buffers)));
+        doc.on('error', reject);
+      }
+
+      const isPaid = order.paymentStatus === 'paid';
+      const total = Number(order.total) || 0;
+      const paid = Number(order.totalPaid) || (isPaid ? total : 0);
+      const due = Math.max(0, total - paid);
+      const addr = order.shippingAddress || {};
+      const customerName = order.contact?.name || `${addr.firstName || ''} ${addr.lastName || ''}`.trim() || 'Customer';
+      const customerPhone = order.contact?.phone || addr.phone || '';
+      const customerEmail = order.contact?.email || addr.email || '';
+
+      // Header band
+      const headerH = 92;
+      doc.rect(0, 0, W, headerH).fill(BAND);
+      doc.rect(0, headerH, W, 0.6).fill(LINE);
+      let textX = M;
+      if (logoPath) {
+        doc.image(logoPath, M, 24, { height: 44 });
+        textX = M + 56;
+      }
+      doc.font('Times-Bold').fontSize(18).fillColor(INK).text(storeName, textX, 26, { width: 300 });
+      doc.font('Helvetica').fontSize(9).fillColor(MUTED)
+        .text(`${storeAddress}\n${storeEmail}${storePhone ? ` · ${storePhone}` : ''}`, textX, 48, { width: 300 });
+
+      const pillLabel = isPaid ? 'Paid' : 'Due';
+      const pillW = 62;
+      const pillX = W - M - pillW;
+      doc.roundedRect(pillX, 30, pillW, 24, 12).lineWidth(0.8).strokeColor(LINE).stroke();
+      doc.circle(pillX + 14, 42, 3.5).fill(isPaid ? '#16A34A' : '#D97706');
+      doc.font('Helvetica-Bold').fontSize(9.5).fillColor(INK).text(pillLabel, pillX + 24, 37);
+
+      // Amount
+      let y = headerH + 28;
+      doc.font('Helvetica').fontSize(9.5).fillColor(MUTED).text(isPaid ? 'Total paid' : 'Amount due', M, y);
+      doc.font('Times-Bold').fontSize(30).fillColor(INK).text(kes(isPaid ? total : due || total), M, y + 14);
+      doc.font('Helvetica').fontSize(9.5).fillColor(MUTED)
+        .text(`Invoice issued ${formatDate(order.createdAt || new Date())}`, M, y + 54);
+      y += 86;
+
+      // Meta
+      const metaPairs = [['Invoice no.', order.orderNumber || '—'], ['Order no.', order.orderNumber || '—']];
+      if (order.trackingNumber) metaPairs.push(['Tracking code', order.trackingNumber]);
+      doc.rect(M, y, contentW, 0.6).fill(LINE);
+      y += 12;
+      const colW = contentW / metaPairs.length;
+      metaPairs.forEach(([k, v], i) => {
+        doc.font('Helvetica').fontSize(8).fillColor(MUTED).text(k, M + i * colW, y);
+        doc.font('Helvetica-Bold').fontSize(9.5).fillColor(INK).text(String(v), M + i * colW, y + 12, { width: colW - 8 });
+      });
+      y += 38;
+      doc.rect(M, y, contentW, 0.6).fill(LINE);
+      y += 16;
+
+      // Parties
+      const half = contentW / 2 - 10;
+      doc.font('Helvetica').fontSize(8.5).fillColor(MUTED).text('Billed to', M, y);
+      doc.font('Helvetica-Bold').fontSize(10).fillColor(INK).text(customerName, M, y + 14, { width: half });
+      doc.font('Helvetica').fontSize(9.5).fillColor(INK)
+        .text([customerEmail, customerPhone].filter(Boolean).join('\n') || '—', M, y + 29, { width: half });
+      const rx = M + contentW / 2 + 10;
+      doc.font('Helvetica').fontSize(8.5).fillColor(MUTED).text('Delivery address', rx, y);
+      const town = addr.town || addr.city || '';
+      const county = addr.county ? (/county$/i.test(addr.county) ? addr.county : `${addr.county} County`) : '';
+      doc.font('Helvetica').fontSize(9.5).fillColor(INK)
+        .text([[addr.address, town].filter(Boolean).join(', '), `${county ? `${county}, ` : ''}Kenya`].filter(Boolean).join('\n'), rx, y + 14, { width: half });
+      y += 78;
+
+      // Items
+      doc.rect(M, y, contentW, 0.6).fill(LINE);
+      y += 12;
+      (order.items || []).forEach((item) => {
+        if (y > H - 230) {
+          doc.addPage();
+          y = M;
+        }
+        const qty = Number(item.quantity) || 1;
+        const price = Number(item.price) || 0;
+        doc.font('Helvetica-Bold').fontSize(10).fillColor(INK).text(item.name || 'Rerendet Coffee', M, y, { width: contentW - 130 });
+        doc.font('Helvetica-Bold').fontSize(10).fillColor(INK).text(kes(price * qty), M, y, { width: contentW, align: 'right' });
+        const variant = [item.size, item.grind].filter(Boolean).join(' · ');
+        doc.font('Helvetica').fontSize(8.5).fillColor(MUTED)
+          .text(`${variant ? `${variant} · ` : ''}Qty ${qty} · ${kes(price)} each`, M, y + 14, { width: contentW - 130 });
+        y += 38;
+        doc.rect(M, y - 8, contentW, 0.4).fill(LINE);
+      });
+
+      // Totals
+      const row = (label, value) => {
+        doc.font('Helvetica').fontSize(9.5).fillColor(MUTED).text(label, M, y);
+        doc.font('Helvetica').fontSize(9.5).fillColor(INK).text(value, M, y, { width: contentW, align: 'right' });
+        y += 18;
+      };
+      y += 4;
+      row('Subtotal', kes(order.subtotal || 0));
+      if ((order.discountAmount || 0) > 0) row('Discount', `− ${kes(order.discountAmount)}`);
+      if ((order.tax || 0) > 0) row('VAT', kes(order.tax));
+      row('Delivery', (order.shippingCost || 0) > 0 ? kes(order.shippingCost) : 'Free');
+      if (paid > 0 && !isPaid) row('Paid so far', `− ${kes(paid)}`);
+      y += 4;
+      doc.rect(M, y, contentW, 0.6).fill(LINE);
+      y += 10;
+      doc.font('Helvetica-Bold').fontSize(13).fillColor(INK).text(isPaid ? 'Total paid' : 'Total due', M, y);
+      doc.font('Helvetica-Bold').fontSize(13).fillColor(INK).text(kes(isPaid ? total : due), M, y, { width: contentW, align: 'right' });
+      y += 30;
+
+      // Footer: how to pay
+      const footerH = 92;
+      const footerY = Math.max(y + 10, H - footerH - 10);
+      doc.rect(0, footerY, W, footerH).fill(TINT);
+      if (!isPaid) {
+        doc.font('Helvetica-Bold').fontSize(9.5).fillColor(INK).text('How to pay', M, footerY + 14);
+        doc.font('Helvetica').fontSize(8.8).fillColor(MUTED)
+          .text(`M-Pesa Paybill ${paybill} · Account ${paybillAccount} · Reference ${order.orderNumber || ''}`, M, footerY + 28, { width: contentW });
+        doc.font('Helvetica-Bold').fontSize(9.5).fillColor(INK).text('Questions about this invoice?', M, footerY + 48);
+        doc.font('Helvetica').fontSize(8.8).fillColor(MUTED)
+          .text(`${storeEmail}${storePhone ? ` · ${storePhone}` : ''}`, M, footerY + 62, { width: contentW });
+      } else {
+        doc.font('Helvetica-Bold').fontSize(9.5).fillColor(INK).text('Questions about your order?', M, footerY + 18);
+        doc.font('Helvetica').fontSize(8.8).fillColor(MUTED)
+          .text(`${storeEmail}${storePhone ? ` · ${storePhone}` : ''}\nThank you for shopping with ${storeName}.`, M, footerY + 34, { width: contentW });
+      }
+
+      doc.end();
+    } catch (err) {
+      console.error('❌ Invoice generation error:', err);
+      if (res && !res.headersSent) res.status(500).send('Error generating invoice');
+      else reject(err);
+    }
+  });
 };
 
 export default generateInvoice;

@@ -300,7 +300,7 @@
 }
 
 [data-theme='dark'] .search-input {
-  background: #09090b;
+  background: #15161D;
   border-color: #27272a;
   color: #f3f4f6;
 }
@@ -387,7 +387,7 @@
 }
 
 [data-theme='dark'] .hub-select {
-  background: #09090b;
+  background: #15161D;
   border-color: #27272a;
   color: #d1d5db;
 }
@@ -426,7 +426,7 @@
 }
 
 [data-theme='dark'] .hub-date-input {
-  background: #09090b;
+  background: #15161D;
   border-color: #27272a;
   color: #d1d5db;
 }
@@ -728,7 +728,7 @@
 
 .details-full-json {
   margin-top: 0.4rem;
-  background: #09090b;
+  background: #15161D;
   color: #e4e4e7;
   padding: 0.65rem;
   border-radius: 6px;

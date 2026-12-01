@@ -6,8 +6,11 @@ import {
   encodeCartProductId,
   getCart as getRedisCart,
   mergeGuestCartIntoUser,
+  moveSavedItemToCart as moveSavedItemToRedisCart,
   removeCartItem as removeRedisCartItem,
+  removeSavedItem as removeRedisSavedItem,
   replaceCart,
+  saveCartItemForLater as saveCartItemForLaterInRedis,
   updateCartItem as updateRedisCartItem
 } from '../services/cartService.js';
 
@@ -58,11 +61,20 @@ const syncCart = handleCartRequest(async (req, res) => {
 
   const items = rawItems.map((item) => ({
     productId: item.productId
-      ? encodeCartProductId(item.productId, item.size, item.grind)
+      ? encodeCartProductId(String(item.productId).split('|')[0], item.size, item.grind)
       : encodeCartProductId(item.product || item._id, item.size, item.grind),
     qty: item.qty ?? item.quantity
   }));
-  const cart = await replaceCart(getIdentity(req), items);
+  const rawSaved = req.body?.savedForLater;
+  const savedForLater = Array.isArray(rawSaved)
+    ? rawSaved.map((item) => ({
+        productId: item.productId
+          ? encodeCartProductId(String(item.productId).split('|')[0], item.size, item.grind)
+          : encodeCartProductId(item.product || item._id, item.size, item.grind),
+        qty: item.qty ?? item.quantity ?? 1
+      }))
+    : undefined;
+  const cart = await replaceCart(getIdentity(req), items, savedForLater);
   res.json({ success: true, message: 'Cart synchronized.', data: cart });
 });
 
@@ -75,6 +87,27 @@ const updateCartItem = handleCartRequest(async (req, res) => {
 const removeFromCart = handleCartRequest(async (req, res) => {
   const cart = await removeRedisCartItem(getIdentity(req), req.params.itemId);
   res.json({ success: true, message: 'Item removed from cart.', data: cart });
+});
+
+const saveForLater = handleCartRequest(async (req, res) => {
+  const { productId, size, grind } = req.body || {};
+  const variantProductId = req.params.itemId || encodeCartProductId(String(productId || '').split('|')[0], size, grind);
+  const cart = await saveCartItemForLaterInRedis(getIdentity(req), variantProductId);
+  res.json({ success: true, message: 'Item saved for later.', data: cart });
+});
+
+const moveToCart = handleCartRequest(async (req, res) => {
+  const { productId, size, grind } = req.body || {};
+  const variantProductId = req.params.itemId || encodeCartProductId(String(productId || '').split('|')[0], size, grind);
+  const cart = await moveSavedItemToRedisCart(getIdentity(req), variantProductId);
+  res.json({ success: true, message: 'Item moved to cart.', data: cart });
+});
+
+const removeSavedForLater = handleCartRequest(async (req, res) => {
+  const { productId, size, grind } = req.body || {};
+  const variantProductId = req.params.itemId || encodeCartProductId(String(productId || '').split('|')[0], size, grind);
+  const cart = await removeRedisSavedItem(getIdentity(req), variantProductId);
+  res.json({ success: true, message: 'Saved item removed.', data: cart });
 });
 
 const clearCart = handleCartRequest(async (req, res) => {
@@ -115,6 +148,9 @@ export {
   syncCart,
   updateCartItem,
   removeFromCart,
+  saveForLater,
+  moveToCart,
+  removeSavedForLater,
   clearCart,
   getCartSummary,
   mergeCarts

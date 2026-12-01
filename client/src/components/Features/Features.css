@@ -17,7 +17,7 @@
 }
 
 [data-theme="dark"] .features-section {
-  background-color: var(--bg-home, #201104);
+  background-color: var(--bg-home, #15161D);
 }
 
 .features-container {
@@ -107,9 +107,9 @@
 }
 
 [data-theme="dark"] .feature-card {
-  background-color: var(--bg-card, #2c180b);
-  border-color: rgba(216, 150, 78, 0.22);
-  box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.6);
+  background-color: var(--bg-card, #1E202A);
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.7);
 }
 
 .feature-card::after {

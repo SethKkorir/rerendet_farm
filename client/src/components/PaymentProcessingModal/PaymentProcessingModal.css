@@ -38,9 +38,9 @@
 }
 
 [data-theme='dark'] .payment-modal.modern-theme {
-    background: #1B1310;
-    border-color: #382A22;
-    box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(212, 167, 55, 0.2);
+    background: #1E202A;
+    border-color: rgba(255, 255, 255, 0.12);
+    box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(212, 163, 89, 0.2);
 }
 
 @keyframes ppmScaleUp {
@@ -381,8 +381,8 @@
 }
 
 [data-theme='dark'] .ppm-ref-chip {
-    background: #251B15;
-    border-color: #382A22;
+    background: #2A2D3C;
+    border-color: rgba(255, 255, 255, 0.12);
 }
 
 .ppm-ref-chip:hover {
@@ -450,8 +450,8 @@
 }
 
 [data-theme='dark'] .ppm-steps-sheet {
-    background: #221813;
-    border-color: #382A22;
+    background: #242634;
+    border-color: rgba(255, 255, 255, 0.1);
 }
 
 .ppm-step-row {
@@ -511,7 +511,7 @@
 }
 
 [data-theme='dark'] .ppm-step-connector {
-    background: #382A22;
+    background: rgba(255, 255, 255, 0.12);
 }
 
 /* Card Security Note */
@@ -529,8 +529,8 @@
 }
 
 [data-theme='dark'] .ppm-card-security-card {
-    background: #221813;
-    border-color: #382A22;
+    background: #242634;
+    border-color: rgba(255, 255, 255, 0.1);
 }
 
 .ppm-shield-icon {
@@ -677,9 +677,9 @@
 }
 
 [data-theme='dark'] .ppm-mini-phone-form input {
-    background: #1B1310;
-    border-color: #382A22;
-    color: #FAF7F2;
+    background: #1A1C24;
+    border-color: rgba(255, 255, 255, 0.12);
+    color: #FFFFFF;
 }
 
 .ppm-mini-btn {
@@ -730,8 +730,8 @@
 }
 
 [data-theme='dark'] .ppm-btn-ghost {
-    border-color: #382A22;
-    color: #A39386;
+    border-color: rgba(255, 255, 255, 0.12);
+    color: #A1A1AA;
 }
 
 .ppm-btn-ghost:hover {
@@ -741,8 +741,8 @@
 }
 
 [data-theme='dark'] .ppm-btn-ghost:hover {
-    background: #251B15;
-    color: #FAF7F2;
+    background: #2A2D3C;
+    color: #FFFFFF;
 }
 
 .ppm-failed-actions-grid {
@@ -792,9 +792,9 @@
 }
 
 [data-theme='dark'] .ppm-btn-secondary {
-    background: #251B15;
-    border-color: #382A22;
-    color: #D6CBC1;
+    background: #2A2D3C;
+    border-color: rgba(255, 255, 255, 0.12);
+    color: #FFFFFF;
 }
 
 .ppm-btn-secondary:hover {

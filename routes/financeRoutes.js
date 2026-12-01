@@ -13,7 +13,8 @@ import {
   getTransactionById,
   settlePaymentIssue,
   queryTransactionGateway,
-  getUnsettledPayments
+  getUnsettledPayments,
+  getOrderPaymentsLedger
 } from '../controllers/financeController.js';
 
 const router = express.Router();
@@ -27,6 +28,9 @@ router.post('/invoices', createInvoice);
 router.get('/invoices/:id', getInvoiceById);
 router.patch('/invoices/:id/status', updateInvoiceStatus);
 router.delete('/invoices/:id', deleteInvoice);
+
+// Order payments ledger (all orders, never time-limited)
+router.get('/ledger', getOrderPaymentsLedger);
 
 // Transactions routes
 router.get('/transactions', getTransactions);

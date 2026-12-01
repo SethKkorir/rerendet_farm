@@ -26,26 +26,26 @@
 }
 
 [data-theme='dark'] {
-  --oc-page-bg: #201104;
-  --oc-card-bg: #2c180b;
-  --oc-left-bg: #341d0e;
-  --oc-left-text: #fffaf5;
-  --oc-border: rgba(216, 150, 78, 0.22);
-  --oc-right-bg: #2c180b;
-  --oc-surface-subtle: #341d0e;
-  --oc-text-primary: #fffaf5;
-  --oc-text-muted: #dfccba;
-  --oc-text-subtle: #bfa58f;
-  --oc-gold: #d8964e;
-  --oc-gold-hover: #e5a85b;
+  --oc-page-bg: #15161D;
+  --oc-card-bg: #1E202A;
+  --oc-left-bg: #242634;
+  --oc-left-text: #FFFFFF;
+  --oc-border: rgba(255, 255, 255, 0.1);
+  --oc-right-bg: #1E202A;
+  --oc-surface-subtle: #2A2D3C;
+  --oc-text-primary: #FFFFFF;
+  --oc-text-muted: #A1A1AA;
+  --oc-text-subtle: #71717A;
+  --oc-gold: #D4A359;
+  --oc-gold-hover: #E5B869;
   --oc-green: #10B981;
   --oc-green-bg: rgba(16, 185, 129, 0.15);
-  --oc-btn-bg: #d8964e;
-  --oc-btn-text: #1a0d03;
-  --oc-btn-hover: #e5a85b;
-  --oc-card-shadow: 0 25px 70px rgba(0, 0, 0, 0.7);
-  --oc-modal-bg: #201104;
-  --oc-modal-table-header: #341d0e;
+  --oc-btn-bg: #D4A359;
+  --oc-btn-text: #15161D;
+  --oc-btn-hover: #E5B869;
+  --oc-card-shadow: 0 25px 70px rgba(0, 0, 0, 0.85);
+  --oc-modal-bg: #1E202A;
+  --oc-modal-table-header: #2A2D3C;
 }
 
 /* ── Full Page Container (Pins between Navbar & Footer) ── */
@@ -411,9 +411,47 @@
   border: 3px solid var(--oc-green-bg);
 }
 
+.oc-timeline-dot.in-progress {
+  background: #F59E0B;
+  border: 3px solid #FEF3C7;
+  animation: oc-dot-pulse 2s infinite ease-in-out;
+}
+
+@keyframes oc-dot-pulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.4);
+  }
+  50% {
+    transform: scale(1.15);
+    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0);
+  }
+}
+
 .oc-timeline-dot.pending {
   background: var(--oc-right-bg);
   border: 2px solid var(--oc-text-subtle);
+}
+
+.btn-oc-wa {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: #25D366;
+  color: #FFFFFF;
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 8px 14px;
+  border-radius: 8px;
+  transition: background 0.2s ease;
+  margin-top: 10px;
+}
+
+.btn-oc-wa:hover {
+  background: #1EBE5D;
+  color: #FFFFFF;
 }
 
 .oc-step-content {

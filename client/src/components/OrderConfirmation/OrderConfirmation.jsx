@@ -2,11 +2,14 @@
 import React, { useState, useEffect, useContext } from 'react';
 import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import { AppContext } from '../../context/AppContext';
+import { getAdminWhatsAppNumber } from '../../utils/whatsappHelper';
+import { saveRecentOrder } from '../../utils/recentOrdersHelper';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   FaStore, FaBell, FaLeaf, FaTimes, FaReceipt,
-  FaPrint, FaDownload
+  FaPrint, FaDownload, FaClock, FaWhatsapp, FaEdit
 } from 'react-icons/fa';
+import { formatOfficialReceiptNo } from '../../utils/receiptHelper';
 import './OrderConfirmation.css';
 import '../Checkout/OrderReceipt.css';
 
@@ -39,39 +42,121 @@ const OrderConfirmation = () => {
   const location = useLocation();
   const { showNotification, token, refreshOrders, publicSettings } = useContext(AppContext);
 
-  const [order, setOrder] = useState(location.state?.order || null);
-  const [loading, setLoading] = useState(!location.state?.order);
-  const [showBurst, setShowBurst] = useState(true);
+  const queryParams = new URLSearchParams(location.search);
+  const accessToken = queryParams.get('token') || location.state?.accessToken || '';
+
+  const [order, setOrder] = useState(location.state?.order || (location.state?.orderId ? location.state : null));
+  const [loading, setLoading] = useState(!location.state?.order && !location.state?.orderId);
+  const [showBurst, setShowBurst] = useState(false);
   const [particles] = useState(() => generateParticles(35));
   const [showReceiptModal, setShowReceiptModal] = useState(false);
+  const [showCodeInput, setShowCodeInput] = useState(false);
+  const [codeInputValue, setCodeInputValue] = useState('');
+  const [submittingCode, setSubmittingCode] = useState(false);
+
+  const isCancelled = Boolean(order && (order.status === 'cancelled' || order.orderStatus === 'cancelled'));
+  const isPaid = Boolean(order && !isCancelled && (order.paymentStatus === 'paid' || !!order.receipt?.receiptNumber));
 
   useEffect(() => {
     refreshOrders?.();
     if (!order && id) {
       fetchOrder();
     }
-    const timer = setTimeout(() => setShowBurst(false), 3200);
-    return () => clearTimeout(timer);
   }, [id]);
+
+  useEffect(() => {
+    if (isPaid) {
+      setShowBurst(true);
+      const timer = setTimeout(() => setShowBurst(false), 3200);
+      return () => clearTimeout(timer);
+    }
+  }, [isPaid]);
+
+  const handleReportCode = async (e) => {
+    e?.preventDefault();
+    const clean = (codeInputValue || '').trim().toUpperCase();
+    if (!clean || clean.length < 5) {
+      showNotification?.('Please enter a valid M-Pesa transaction code.', 'error');
+      return;
+    }
+    setSubmittingCode(true);
+    try {
+      const res = await fetch(`/api/orders/${order?._id || id}/report-payment`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+          ...(accessToken ? { 'X-Order-Access-Token': accessToken } : {})
+        },
+        body: JSON.stringify({
+          mpesaCode: clean,
+          customerPhone: order?.contact?.phone || order?.shippingAddress?.phone
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        showNotification?.('M-Pesa confirmation code submitted for bank verification!', 'success');
+        setShowCodeInput(false);
+        setCodeInputValue('');
+        fetchOrder();
+      } else {
+        showNotification?.(data.message || 'Could not submit code', 'error');
+      }
+    } catch {
+      showNotification?.('Network error submitting code', 'error');
+    } finally {
+      setSubmittingCode(false);
+    }
+  };
+
+  // Poll status while payment is unresolved so customer sees instant confirmation
+  useEffect(() => {
+    if (!order || isPaid || isCancelled) return undefined;
+    const interval = setInterval(async () => {
+      try {
+        const tokenSuffix = accessToken ? `?token=${encodeURIComponent(accessToken)}` : '';
+        const res = await fetch(`/api/orders/${order._id || id}/status${tokenSuffix}`, {
+          credentials: 'include',
+          headers: {
+            ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+            ...(accessToken ? { 'X-Order-Access-Token': accessToken } : {}),
+            'Content-Type': 'application/json'
+          }
+        });
+        const statusRes = await res.json();
+        if (statusRes.paymentStatus === 'paid' || statusRes.status === 'paid' || statusRes.orderStatus === 'paid') {
+          clearInterval(interval);
+          setShowBurst(true);
+          showNotification('Payment confirmed! Your official receipt is ready.', 'success');
+          fetchOrder();
+        }
+      } catch {}
+    }, 4000);
+    return () => clearInterval(interval);
+  }, [order?._id, isPaid, isCancelled, id, accessToken, token]);
 
   const fetchOrder = async () => {
     try {
       setLoading(true);
-      const res = await fetch(`/api/orders/${id}`, {
+      const tokenSuffix = accessToken ? `?token=${encodeURIComponent(accessToken)}` : '';
+      const res = await fetch(`/api/orders/${id}${tokenSuffix}`, {
+        credentials: 'include',
         headers: {
-          'Authorization': `Bearer ${token}`,
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+          ...(accessToken ? { 'X-Order-Access-Token': accessToken } : {}),
           'Content-Type': 'application/json'
         }
       });
       const result = await res.json();
       if (result.success && result.data) {
         setOrder(result.data);
+        saveRecentOrder(result.data, accessToken);
       } else {
         throw new Error(result.message || 'Order not found');
       }
     } catch (err) {
-      showNotification('Failed to load order details', 'error');
-      navigate('/account?tab=orders');
+      showNotification('Order not found or link expired', 'error');
+      navigate('/track-order');
     } finally {
       setLoading(false);
     }
@@ -98,10 +183,16 @@ const OrderConfirmation = () => {
 
   // Extract clean summary data
   const items = order.items || [];
-  const itemCount = items.reduce((sum, item) => sum + (item.quantity || 1), 0);
-  const shipping = order.shippingAddress || {};
-  const customerName = shipping.firstName || order.user?.name?.split(' ')[0] || 'Coffee Lover';
-  const destination = shipping.town || shipping.city || shipping.county || 'Nairobi';
+  const itemCount = items.reduce((sum, item) => sum + (item.qty || item.quantity || 1), 0);
+  const shipping = order.shippingAddress || order.shipping || {};
+  const contact = order.contact || {};
+  const customerName = contact.name?.split(' ')[0] || shipping.firstName || order.user?.name?.split(' ')[0] || 'Coffee Lover';
+  const destination = shipping.town || shipping.city || shipping.county || 'Kenya';
+  const customerPhone = order.contact?.phone || order.shippingAddress?.phone || '';
+  const qsParams = new URLSearchParams();
+  if (accessToken) qsParams.set('token', accessToken);
+  if (customerPhone) qsParams.set('phone', customerPhone);
+  const trackingPath = `/track-order/${order.orderNumber || order._id}${qsParams.toString() ? `?${qsParams.toString()}` : ''}`;
 
   // Format order confirmation time & date
   const orderTime = order.createdAt
@@ -133,8 +224,6 @@ const OrderConfirmation = () => {
   const signatureUrl = store.signature || '';
   const signatoryName = store.signatoryName || 'Authorized Farm Signatory';
 
-  const isCancelled = order.status === 'cancelled' || order.orderStatus === 'cancelled';
-  const isPaid = !isCancelled && (order.paymentStatus === 'paid' || !!order.receipt?.receiptNumber);
   const getPaymentMethodLabel = (method) => {
     if (!method) return 'M-Pesa Paybill';
     const m = String(method).toLowerCase();
@@ -150,6 +239,23 @@ const OrderConfirmation = () => {
     || order.paymentReporting?.reportedMpesaCode
     || order.transactionId
     || (order.paymentMethod === 'paybill' ? `Paybill 516600 (Rerendet Farm • Acc: 934558 • Ref: ${order.orderNumber})` : 'Pending Verification');
+
+  const isReported = Boolean(
+    order.paymentReporting?.reported ||
+    order.paymentStatus === 'payment_reported' ||
+    order.paymentConfirmation?.mpesaCode ||
+    location.state?.mpesaCode
+  );
+  const reportedMpesaCode = order.paymentReporting?.reportedMpesaCode ||
+    order.paymentConfirmation?.mpesaCode ||
+    location.state?.mpesaCode ||
+    '';
+
+  const adminPhone = getAdminWhatsAppNumber(publicSettings);
+  const waMessage = encodeURIComponent(
+    `Hi Rerendet Farm, regarding Order #${order.orderNumber}: I have sent KES ${Number(order.total || 0).toLocaleString()} via DTB Paybill 516600.${reportedMpesaCode ? ` M-Pesa Code: ${reportedMpesaCode}.` : ''} Please verify my payment.`
+  );
+  const whatsappUrl = `https://wa.me/${adminPhone}?text=${waMessage}`;
 
   return (
     <div className="oc-clean-page">
@@ -234,10 +340,18 @@ const OrderConfirmation = () => {
           <div className="oc-check-wrap">
             <div
               className="oc-check-circle"
-              style={isCancelled ? { background: '#FEE2E2', borderColor: '#FCA5A5', color: '#DC2626' } : undefined}
+              style={
+                isCancelled
+                  ? { background: '#FEE2E2', borderColor: '#FCA5A5', color: '#DC2626' }
+                  : !isPaid
+                    ? { background: '#FEF3C7', borderColor: '#FDE68A', color: '#D97706', boxShadow: '0 4px 14px rgba(217, 119, 6, 0.15)' }
+                    : undefined
+              }
             >
               {isCancelled ? (
                 <FaTimes style={{ fontSize: '18px' }} />
+              ) : !isPaid ? (
+                <FaClock style={{ fontSize: '22px' }} />
               ) : (
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                   <polyline points="20 6 9 17 4 12" />
@@ -249,12 +363,18 @@ const OrderConfirmation = () => {
           {/* Headline & Subtitle */}
           <div className="oc-heading-group">
             <h1 className="oc-thank-title">
-              {isCancelled ? `Order Cancelled` : `Thank you, ${customerName}! 🎉`}
+              {isCancelled
+                ? `Order Cancelled`
+                : !isPaid
+                  ? `Order Placed & Reserved ⏱️`
+                  : `Thank you, ${customerName}! 🎉`}
             </h1>
             <p className="oc-thank-sub">
               {isCancelled
                 ? `Order #${order.orderNumber} has been cancelled. Any reserved stock has been released.`
-                : `Your order has been received and is being prepared with care.`}
+                : !isPaid
+                  ? `Thank you, ${customerName}! Your highland coffee is reserved for 12 hours while our finance team verifies your DTB Paybill payment.`
+                  : `Your payment has been confirmed! Your order is being freshly prepared with care.`}
             </p>
           </div>
 
@@ -267,68 +387,291 @@ const OrderConfirmation = () => {
               <div className="oc-order-info">
                 <span className="oc-order-num">Order #{order.orderNumber}</span>
                 <span className="oc-order-subtext">
-                  {itemCount} {itemCount === 1 ? 'item' : 'items'} · Delivery to {destination}
+                  {itemCount} {itemCount === 1 ? 'item' : 'items'} · Delivery to {destination} · Status:{' '}
+                  <strong style={{ color: isPaid ? '#10B981' : isCancelled ? '#EF4444' : '#D97706' }}>
+                    {isPaid ? 'Paid' : isCancelled ? 'Cancelled' : (isReported ? 'Awaiting Bank Verification' : 'Pending Payment')}
+                  </strong>
                 </span>
               </div>
             </div>
           </div>
 
-          {/* M-Pesa Paybill Instructions Card for Unpaid Paybill Orders */}
-          {!isPaid && !isCancelled && (order.paymentMethod === 'paybill' || !order.paymentMethod) && (
-            <div style={{
-              background: '#F0FDF4',
-              border: '1.5px solid #BBF7D0',
-              borderRadius: '12px',
-              padding: '16px 18px',
-              margin: '18px 0 20px',
-              textAlign: 'left'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
-                <span style={{ fontSize: '12px', fontWeight: 800, color: '#166534', textTransform: 'uppercase', letterSpacing: '0.6px' }}>
-                  Lipa na M-Pesa Paybill
-                </span>
-                <span style={{ fontSize: '12px', fontWeight: 700, color: '#15803D', background: '#DCFCE7', padding: '2px 8px', borderRadius: '9999px' }}>
-                  Paybill Name: <strong>Rerendet Farm</strong>
-                </span>
+          {/* Items & Delivery Details Summary */}
+          <div style={{
+            background: 'rgba(15, 61, 46, 0.04)',
+            border: '1px solid rgba(15, 61, 46, 0.14)',
+            borderRadius: '12px',
+            padding: '12px 14px',
+            marginBottom: '14px',
+            textAlign: 'left',
+            fontSize: '13px'
+          }}>
+            <div style={{ fontWeight: 700, marginBottom: '6px' }}>Items Ordered</div>
+            {items.map((it, idx) => (
+              <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0' }}>
+                <span>{it.name} ({it.size || '250g'}) × {it.qty || it.quantity || 1}</span>
+                <strong>KES {Number((it.unitPrice ?? it.price ?? 0) * (it.qty || it.quantity || 1)).toLocaleString()}</strong>
               </div>
-              <ol style={{ margin: 0, paddingLeft: '18px', color: '#166534', fontSize: '13.5px', lineHeight: 1.8 }}>
-                <li>Go to <strong>M-Pesa</strong> &rarr; <strong>Lipa na M-Pesa</strong> &rarr; <strong>Paybill</strong></li>
-                <li>Business No: <strong style={{ fontFamily: 'monospace', fontSize: '15px', color: '#111827' }}>{publicSettings?.payment?.paybillNumber || '516600'}</strong> <span style={{ fontSize: '12.5px', color: '#374151' }}>(Paybill Name: <strong>Rerendet Farm</strong>)</span></li>
-                <li>Account No: <strong style={{ fontFamily: 'monospace', fontSize: '15px', color: '#111827' }}>{publicSettings?.payment?.paybillAccount || '934558'}</strong> <span style={{ fontSize: '12px', color: '#4B5563' }}>(Reference: <strong>{order.orderNumber}</strong>)</span></li>
-                <li>Amount: <strong style={{ fontSize: '15px', color: '#1E3D2F' }}>KES {Number(order.total || 0).toLocaleString()}</strong></li>
-              </ol>
+            ))}
+            <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid rgba(0,0,0,0.08)', marginTop: '6px', paddingTop: '6px' }}>
+              <span>Total</span>
+              <strong>KES {Number(order.total || 0).toLocaleString()}</strong>
             </div>
+            {(shipping.address || shipping.county) && (
+              <div style={{ marginTop: '8px', fontSize: '12px', opacity: 0.85 }}>
+                <strong>Delivery:</strong> {contact.name || shipping.firstName || ''} · {shipping.address || ''}{shipping.town ? `, ${shipping.town}` : ''}{shipping.county ? `, ${shipping.county}` : ''}
+              </div>
+            )}
+          </div>
+
+          {/* M-Pesa Paybill Instructions or Reported Verification Card */}
+          {!isPaid && !isCancelled && (
+            isReported ? (
+              <div style={{
+                background: '#FEFCE8',
+                border: '1.5px solid #FDE047',
+                borderRadius: '12px',
+                padding: '16px 18px',
+                margin: '18px 0 20px',
+                textAlign: 'left'
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 800, color: '#854D0E', textTransform: 'uppercase', letterSpacing: '0.6px' }}>
+                    ⏱️ Payment Under Bank Verification
+                  </span>
+                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#854D0E', background: '#FEF08A', padding: '2px 8px', borderRadius: '9999px', fontFamily: 'monospace' }}>
+                    Code: {reportedMpesaCode || 'SUBMITTED'}
+                  </span>
+                </div>
+                <p style={{ margin: 0, fontSize: '13px', color: '#713F12', lineHeight: 1.6 }}>
+                  Your highland coffee is safely reserved. Our finance team verifies DTB Paybill payments within 15–30 minutes against Diamond Trust Bank records. You will receive an official email receipt as soon as it is confirmed.
+                </p>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px', marginTop: '12px', paddingTop: '10px', borderTop: '1px dashed #FDE047' }}>
+                  <a
+                    href={whatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-oc-wa"
+                    style={{ margin: 0 }}
+                  >
+                    <FaWhatsapp /> Fast-track on WhatsApp
+                  </a>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCodeInputValue(reportedMpesaCode);
+                      setShowCodeInput(prev => !prev);
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: '#854D0E',
+                      fontSize: '12.5px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      textDecoration: 'underline'
+                    }}
+                  >
+                    <FaEdit /> {showCodeInput ? 'Cancel edit' : 'Edit or re-submit code'}
+                  </button>
+                </div>
+
+                {showCodeInput && (
+                  <form onSubmit={handleReportCode} style={{ marginTop: '12px', display: 'flex', gap: '8px' }}>
+                    <input
+                      type="text"
+                      value={codeInputValue}
+                      onChange={(e) => setCodeInputValue(e.target.value.toUpperCase())}
+                      placeholder="e.g. QKH7123456"
+                      maxLength={15}
+                      style={{
+                        flex: 1,
+                        padding: '8px 12px',
+                        borderRadius: '8px',
+                        border: '1.5px solid #F59E0B',
+                        fontSize: '13px',
+                        fontFamily: 'monospace',
+                        fontWeight: 700,
+                        textTransform: 'uppercase'
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={submittingCode}
+                      style={{
+                        background: '#854D0E',
+                        color: '#FFFFFF',
+                        border: 'none',
+                        borderRadius: '8px',
+                        padding: '8px 14px',
+                        fontSize: '13px',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {submittingCode ? 'Submitting...' : 'Update Code'}
+                    </button>
+                  </form>
+                )}
+              </div>
+            ) : (order.paymentMethod === 'paybill' || !order.paymentMethod) ? (
+              <div style={{
+                background: '#F0FDF4',
+                border: '1.5px solid #BBF7D0',
+                borderRadius: '12px',
+                padding: '16px 18px',
+                margin: '18px 0 20px',
+                textAlign: 'left'
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 800, color: '#166534', textTransform: 'uppercase', letterSpacing: '0.6px' }}>
+                    Diamond Trust Bank (DTB) Paybill
+                  </span>
+                  <span style={{ fontSize: '12px', fontWeight: 700, color: '#15803D', background: '#DCFCE7', padding: '2px 8px', borderRadius: '9999px' }}>
+                    Paybill Name: <strong>Rerendet Farm</strong>
+                  </span>
+                </div>
+                <ol style={{ margin: 0, paddingLeft: '18px', color: '#166534', fontSize: '13.5px', lineHeight: 1.8 }}>
+                  <li>Go to <strong>M-Pesa</strong> &rarr; <strong>Lipa na M-Pesa</strong> &rarr; <strong>Paybill</strong></li>
+                  <li>Business No: <strong style={{ fontFamily: 'monospace', fontSize: '15px', color: '#111827' }}>{publicSettings?.payment?.paybillNumber || '516600'}</strong> <span style={{ fontSize: '12.5px', color: '#374151' }}>(Diamond Trust Bank)</span></li>
+                  <li>Account No: <strong style={{ fontFamily: 'monospace', fontSize: '15px', color: '#111827' }}>{publicSettings?.payment?.paybillAccount || '934558'}</strong> <span style={{ fontSize: '12px', color: '#4B5563' }}>(Rerendet Farm DTB)</span></li>
+                  <li>Reference / Remarks: <strong style={{ fontFamily: 'monospace', fontSize: '14px', color: '#111827' }}>{order.orderNumber}</strong></li>
+                  <li>Amount: <strong style={{ fontSize: '15px', color: '#1E3D2F' }}>KES {Number(order.total || 0).toLocaleString()}</strong></li>
+                </ol>
+
+                {/* Inline Code Submit Form */}
+                <form onSubmit={handleReportCode} style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid #BBF7D0' }}>
+                  <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 700, color: '#166534', marginBottom: '6px' }}>
+                    Enter M-Pesa Confirmation Code:
+                  </label>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <input
+                      type="text"
+                      value={codeInputValue}
+                      onChange={(e) => setCodeInputValue(e.target.value.toUpperCase())}
+                      placeholder="e.g. QKH7123456"
+                      maxLength={15}
+                      required
+                      style={{
+                        flex: 1,
+                        padding: '8px 12px',
+                        borderRadius: '8px',
+                        border: '1.5px solid #16A34A',
+                        fontSize: '13px',
+                        fontFamily: 'monospace',
+                        fontWeight: 700,
+                        textTransform: 'uppercase'
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={submittingCode}
+                      style={{
+                        background: '#16A34A',
+                        color: '#FFFFFF',
+                        border: 'none',
+                        borderRadius: '8px',
+                        padding: '8px 14px',
+                        fontSize: '13px',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {submittingCode ? 'Submitting...' : 'Submit Code'}
+                    </button>
+                  </div>
+                  <span style={{ fontSize: '11.5px', color: '#15803D', marginTop: '4px', display: 'block' }}>
+                    ⏱ Stock is reserved for 12 hours upon code submission while finance confirms payment.
+                  </span>
+                </form>
+              </div>
+            ) : null
           )}
 
-          {/* 3-Step Vertical Timeline (Non-cancelled orders ONLY) */}
+          {/* Stepper Timeline (Non-cancelled orders ONLY) */}
           {!isCancelled && (
             <div className="oc-timeline">
-              {/* Step 1: Confirmed */}
-              <div className="oc-timeline-step">
-                <div className="oc-timeline-dot active" />
-                <div className="oc-step-content">
-                  <span className="oc-step-name">Order confirmed</span>
-                  <span className="oc-step-sub">{orderTime}</span>
-                </div>
-              </div>
+              {!isPaid ? (
+                <>
+                  {/* Step 1: Placed & Reserved */}
+                  <div className="oc-timeline-step">
+                    <div className="oc-timeline-dot active" />
+                    <div className="oc-step-content">
+                      <span className="oc-step-name">Order placed &amp; stock reserved</span>
+                      <span className="oc-step-sub">{orderTime} · Coffee reserved for 12 hours</span>
+                    </div>
+                  </div>
 
-              {/* Step 2: Preparing */}
-              <div className="oc-timeline-step">
-                <div className="oc-timeline-dot pending" />
-                <div className="oc-step-content">
-                  <span className="oc-step-name">Preparing your order</span>
-                  <span className="oc-step-sub">We'll notify you soon</span>
-                </div>
-              </div>
+                  {/* Step 2: Bank Payment Verification */}
+                  <div className="oc-timeline-step">
+                    <div className="oc-timeline-dot in-progress" />
+                    <div className="oc-step-content">
+                      <span className="oc-step-name" style={{ color: '#B45309' }}>
+                        DTB Bank payment verification
+                      </span>
+                      <span className="oc-step-sub">
+                        {isReported
+                          ? (reportedMpesaCode ? `Finance team verifying Code: ${reportedMpesaCode}` : 'Finance team verifying M-Pesa transfer')
+                          : 'Awaiting your M-Pesa Paybill transfer'}
+                      </span>
+                    </div>
+                  </div>
 
-              {/* Step 3: Out for delivery */}
-              <div className="oc-timeline-step">
-                <div className="oc-timeline-dot pending" />
-                <div className="oc-step-content">
-                  <span className="oc-step-name">Ready for delivery</span>
-                  <span className="oc-step-sub">Estimated 2–3 business days</span>
-                </div>
-              </div>
+                  {/* Step 3: Roasting & Packaging */}
+                  <div className="oc-timeline-step">
+                    <div className="oc-timeline-dot pending" />
+                    <div className="oc-step-content">
+                      <span className="oc-step-name">Roasting &amp; packaging</span>
+                      <span className="oc-step-sub">Starts immediately once payment is verified</span>
+                    </div>
+                  </div>
+
+                  {/* Step 4: Ready for delivery */}
+                  <div className="oc-timeline-step">
+                    <div className="oc-timeline-dot pending" />
+                    <div className="oc-step-content">
+                      <span className="oc-step-name">Ready for delivery</span>
+                      <span className="oc-step-sub">Estimated 2–3 business days to {destination}</span>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Step 1: Payment Confirmed & Receipt Issued */}
+                  <div className="oc-timeline-step">
+                    <div className="oc-timeline-dot active" />
+                    <div className="oc-step-content">
+                      <span className="oc-step-name">Payment confirmed &amp; receipt issued</span>
+                      <span className="oc-step-sub">{orderTime} · Receipt #{order.receipt?.receiptNumber || order.transactionId || 'Generated'}</span>
+                    </div>
+                  </div>
+
+                  {/* Step 2: Roasting & Packaging */}
+                  <div className="oc-timeline-step">
+                    <div className="oc-timeline-dot in-progress" />
+                    <div className="oc-step-content">
+                      <span className="oc-step-name" style={{ color: 'var(--oc-green)' }}>
+                        Preparing your roast
+                      </span>
+                      <span className="oc-step-sub">Artisan batch roasting &amp; packaging in progress</span>
+                    </div>
+                  </div>
+
+                  {/* Step 3: Ready for delivery */}
+                  <div className="oc-timeline-step">
+                    <div className="oc-timeline-dot pending" />
+                    <div className="oc-step-content">
+                      <span className="oc-step-name">Ready for delivery</span>
+                      <span className="oc-step-sub">Estimated 2–3 business days to {destination}</span>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           )}
 
@@ -336,29 +679,32 @@ const OrderConfirmation = () => {
           {!isCancelled && (
             <div className="oc-notify-callout">
               <FaBell className="oc-notify-icon" />
-              <span>We'll send you a notification when your order is ready.</span>
+              <span>
+                {isPaid
+                  ? "We'll send you a notification when your order is ready for dispatch."
+                  : "You'll receive an official receipt by email as soon as your DTB payment is confirmed."}
+              </span>
             </div>
           )}
 
           {/* Action Buttons */}
           <div className="oc-actions-group">
+            <Link
+              to={trackingPath}
+              state={{ order, accessToken, lookupPhone: customerPhone }}
+              className="btn-oc-track"
+              style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+            >
+              Track order
+            </Link>
+
             <button
               type="button"
-              className="btn-oc-track"
-              onClick={() => navigate('/account?tab=orders')}
+              className="btn-oc-receipt"
+              onClick={() => setShowReceiptModal(true)}
             >
-              {isCancelled ? 'View My Orders' : 'Track order'}
+              <FaReceipt /> {isPaid ? 'View receipt' : 'View order invoice'}
             </button>
-
-            {isPaid && (
-              <button
-                type="button"
-                className="btn-oc-receipt"
-                onClick={() => setShowReceiptModal(true)}
-              >
-                <FaReceipt /> View receipt
-              </button>
-            )}
 
             <Link to="/" className="btn-oc-back">
               Back to shop
@@ -395,9 +741,9 @@ const OrderConfirmation = () => {
                   </div>
                 </div>
                 <div className="oc-modal-header-actions">
-                  {(isPaid && order.receipt?.receiptNumber) && (
+                  {(isPaid && (order.receipt?.receiptNumber || order.transactionId || order.paymentStatus === 'paid')) && (
                     <a
-                      href={`/api/orders/${order._id || order.orderNumber}/receipt`}
+                      href={`/api/orders/${order._id || order.orderNumber}/receipt${accessToken ? `?token=${encodeURIComponent(accessToken)}` : ''}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="oc-modal-print-btn"
@@ -506,7 +852,7 @@ const OrderConfirmation = () => {
                           <>
                             <div className="or-meta-item">
                               <span className="or-meta-title">Receipt No :</span>
-                              <span className="or-meta-val" style={{ color: '#10B981', fontWeight: 800 }}>{order.receipt.receiptNumber}</span>
+                              <span className="or-meta-val" style={{ fontWeight: 800 }}>{formatOfficialReceiptNo(order)}</span>
                             </div>
                             <div className="or-meta-item">
                               <span className="or-meta-title">Order No :</span>
@@ -613,7 +959,7 @@ const OrderConfirmation = () => {
                       Goods once sold are not returnable unless damaged upon delivery.
                     </p>
                     <p className="or-footer-contact">
-                      Support Email: {store.email || 'rerendet@gmail.com'} &bull; Contact / WhatsApp: {store.phone || '+254 705 684 894'}
+                      Support Email: {store.email || 'rerendet@gmail.com'} &bull; Contact / WhatsApp: +{getAdminWhatsAppNumber(publicSettings)}
                     </p>
                     <p className="or-footer-estate">
                       {store.name || 'Rerendet Coffee Roasters Limited'} &bull; Bomet Highlands, Great Rift Valley, Kenya
@@ -625,9 +971,9 @@ const OrderConfirmation = () => {
 
               {/* Modal Footer */}
               <div className="oc-modal-footer no-print">
-                {(isPaid && order.receipt?.receiptNumber) && (
+                {(isPaid && (order.receipt?.receiptNumber || order.transactionId || order.paymentStatus === 'paid')) && (
                   <a
-                    href={`/api/orders/${order._id || order.orderNumber}/receipt`}
+                    href={`/api/orders/${order._id || order.orderNumber}/receipt${accessToken ? `?token=${encodeURIComponent(accessToken)}` : ''}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="btn-modal-print"

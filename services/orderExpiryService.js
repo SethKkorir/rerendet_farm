@@ -1,9 +1,15 @@
 // services/orderExpiryService.js
 import Order from '../models/Order.js';
 import Product from '../models/Product.js';
+import PaymentTransaction from '../models/PaymentTransaction.js';
 import sendEmail from '../utils/sendEmail.js';
 import { getOrderExpiredEmail } from '../utils/emailTemplates.js';
 import Settings from '../models/Settings.js';
+import { isStockReleaseAllowed, checkReservationSlaAndCapAlerts } from './stockReservationService.js';
+
+const isMpesaStkOrder = (order) => (
+  /^mpesa(?:[-_ ]?stk|[-_ ]?express)?$/i.test(String(order?.paymentMethod || ''))
+);
 
 /**
  * Release reserved stock for an order's items safely and idempotently.
@@ -36,7 +42,7 @@ export const releaseOrderStock = async (orderItems) => {
 };
 
 /**
- * Process expired Paybill orders
+ * Process expired unpaid Paybill and M-Pesa orders
  * Finds orders where:
  * - paymentMethod = 'paybill'
  * - paymentStatus in ['pending', 'payment_reported']
@@ -49,11 +55,21 @@ export const releaseOrderStock = async (orderItems) => {
 export const expireUnpaidPaybillOrders = async () => {
   const now = new Date();
   const graceHours = parseInt(process.env.PAYMENT_REVIEW_GRACE_HOURS || process.env.PAYBILL_EXPIRY_GRACE_HOURS, 10) || 24;
-  console.log(`[ExpiryJob] Checking for expired Paybill orders (before ${now.toISOString()}, grace: ${graceHours}h)...`);
+  console.log(`[ExpiryJob] Checking for expired unpaid payment orders (before ${now.toISOString()}, grace: ${graceHours}h)...`);
 
   const candidateOrders = await Order.find({
-    paymentMethod: 'paybill',
-    paymentStatus: { $in: ['pending', 'payment_reported'] },
+    $or: [
+      { paymentMethod: 'paybill' },
+      { paymentMethod: /^mpesa(?:[-_ ]?stk|[-_ ]?express)?$/i }
+    ],
+    $and: [
+      {
+        $or: [
+          { paymentStatus: { $in: ['pending', 'payment_reported'] } },
+          { status: 'pending_payment' }
+        ]
+      }
+    ],
     paymentExpiresAt: { $lte: now },
     stockReleased: { $ne: true }
   }).populate('user', 'firstName lastName email');
@@ -68,8 +84,39 @@ export const expireUnpaidPaybillOrders = async () => {
     logoUrl = settings?.store?.logo;
   } catch (_) {}
 
+  // Check SLA and cap alerts on pending reviews
+  try {
+    await checkReservationSlaAndCapAlerts(now);
+  } catch (err) {
+    console.error('[ExpiryJob] Error checking SLA alerts:', err.message);
+  }
+
   for (const candidate of candidateOrders) {
     try {
+      // Do not release reserved stock while a payment report is under active review
+      if (!isStockReleaseAllowed(candidate)) {
+        console.log(`[ExpiryJob] Order #${candidate.orderNumber} has an active payment report under review. Stock release blocked.`);
+        continue;
+      }
+
+      if (isMpesaStkOrder(candidate)) {
+        const activeAttempt = await PaymentTransaction.findOne({
+          order: candidate._id,
+          provider: 'MPESA',
+          $or: [
+            { isActive: true },
+            { status: 'RECONCILIATION_REQUIRED' }
+          ]
+        }).select('_id status reconciliationNote');
+
+        if (activeAttempt) {
+          console.warn(
+            `[ExpiryJob] Keeping stock reserved for M-Pesa order #${candidate.orderNumber}; attempt ${activeAttempt.status} still needs resolution.`
+          );
+          continue;
+        }
+      }
+
       // Check for customer payment report & grace period
       if (candidate.paymentReporting?.reported) {
         const graceExpiry = candidate.paymentGraceExpiresAt
@@ -92,13 +139,14 @@ export const expireUnpaidPaybillOrders = async () => {
           $set: {
             paymentStatus: 'expired',
             orderStatus: 'cancelled',
-            cancellationReason: 'Paybill payment reservation expired (unpaid)',
+            status: 'cancelled',
+            cancellationReason: 'Payment reservation expired (unpaid)',
             stockReleased: true
           },
           $push: {
             orderEvents: {
               status: 'ORDER_EXPIRED',
-              note: 'Paybill payment window and grace period expired. Order cancelled and reserved stock released.',
+              note: 'Payment window and grace period expired. Order cancelled and reserved stock released.',
               timestamp: new Date()
             }
           }

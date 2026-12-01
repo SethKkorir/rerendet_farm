@@ -1,24 +1,23 @@
-// components/Checkout/OrderReceipt.jsx — Editorial Luxury Invoice
+// components/Checkout/OrderReceipt.jsx — Official Rerendet Coffee Payment Receipt
 import React, { useEffect, useState, useContext, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { AppContext } from '../../context/AppContext';
-import { motion } from 'framer-motion';
-import { FaPrint, FaArrowLeft, FaReceipt, FaDownload } from 'react-icons/fa';
+import { getAdminWhatsAppNumber } from '../../utils/whatsappHelper';
+import { resolveReceiptIdentifiers } from '../../utils/receiptHelper';
+import { FaArrowLeft, FaReceipt, FaDownload } from 'react-icons/fa';
 import './OrderReceipt.css';
 
-/* ── 4x4 Gold Dot Matrix Pattern Component ── */
-const DotGrid = ({ className = '' }) => (
-  <div className={`or-dot-grid ${className}`} aria-hidden="true">
-    {Array.from({ length: 16 }).map((_, i) => (
-      <span key={i} />
-    ))}
-  </div>
-);
+const formatKES = (num) => {
+  const n = Number(num) || 0;
+  return n.toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+};
 
 const OrderReceipt = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const { token, showNotification, publicSettings } = useContext(AppContext);
+  const searchParams = new URLSearchParams(window.location.search);
+  const accessToken = searchParams.get('token') || '';
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
   const printRef = useRef(null);
@@ -27,8 +26,12 @@ const OrderReceipt = () => {
     if (!id) return;
     (async () => {
       try {
-        const res = await fetch(`/api/orders/${id}`, {
-          headers: { Authorization: `Bearer ${token}` }
+        const fetchUrl = `/api/orders/${id}${accessToken ? `?token=${encodeURIComponent(accessToken)}` : ''}`;
+        const res = await fetch(fetchUrl, {
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(accessToken ? { 'X-Order-Access-Token': accessToken } : {})
+          }
         });
         const result = await res.json();
         if (result.success && result.data) {
@@ -38,12 +41,12 @@ const OrderReceipt = () => {
         }
       } catch (err) {
         console.error(err);
-        showNotification?.('Could not load invoice details', 'error');
+        showNotification?.('Could not load receipt details', 'error');
       } finally {
         setLoading(false);
       }
     })();
-  }, [id, token]);
+  }, [id, token, accessToken, showNotification]);
 
   const handlePrint = () => {
     window.print();
@@ -52,9 +55,9 @@ const OrderReceipt = () => {
   if (loading) {
     return (
       <div className="or-page">
-        <div className="or-loading">
+        <div className="or-state-card">
           <div className="or-spinner" />
-          <p>Preparing official invoice…</p>
+          <p>Preparing official receipt…</p>
         </div>
       </div>
     );
@@ -63,10 +66,10 @@ const OrderReceipt = () => {
   if (!order) {
     return (
       <div className="or-page">
-        <div className="or-error">
+        <div className="or-state-card">
           <FaReceipt className="or-error-icon" />
-          <h2>Invoice Not Found</h2>
-          <button className="or-btn primary" onClick={() => navigate('/account?tab=orders')}>
+          <h2>Receipt Not Found</h2>
+          <button type="button" className="or-action-btn" onClick={() => navigate('/account?tab=orders')}>
             Go to My Orders
           </button>
         </div>
@@ -78,277 +81,231 @@ const OrderReceipt = () => {
   const items = order.items || [];
   const store = publicSettings?.store || {};
 
-  // Formatted date (e.g. "17 November, 2024")
-  const invoiceDate = order.createdAt
-    ? new Date(order.createdAt).toLocaleDateString('en-GB', {
-        day: 'numeric',
-        month: 'long',
-        year: 'numeric'
-      })
-    : new Date().toLocaleDateString('en-GB', {
-        day: 'numeric',
-        month: 'long',
-        year: 'numeric'
-      });
+  const storeName = store.name || 'Rerendet Coffee';
+  const storeLogo = store.logo || '/rerendet-logo.png';
+  const storeAddress = store.address || 'Bomet, Kenya';
+  const storeEmail = store.email || publicSettings?.support?.email || 'info@rerendetcoffee.com';
+  const storePhone = store.phone || publicSettings?.support?.phone || (publicSettings ? `+${getAdminWhatsAppNumber(publicSettings)}` : '+254 705 684 894');
 
-  const clientName = `${addr.firstName || ''} ${addr.lastName || ''}`.trim() || order.user?.name || 'Valued Customer';
-  const clientPhone = addr.phone || store.phone || '+254 700 000 000';
-  const clientEmail = addr.email || order.user?.email || 'customer@rerendetcoffee.com';
-  const clientLocation = `${addr.town ? addr.town + ', ' : ''}${addr.city || addr.county || 'Nairobi, Kenya'}`;
+  const isPaid =
+    order.paymentStatus === 'paid' ||
+    order.status === 'paid' ||
+    (order.totalPaid > 0 && order.totalPaid >= (order.total || 1));
 
-  // Signature: use admin uploaded signature if present, or fallback to signature script
-  const signatureUrl = store.signature || '';
-  const signatoryName = store.signatoryName || 'Authorized Farm Signatory';
+  // Clean Receipt No (strictly REC-...) & separate M-Pesa Transaction Ref
+  const { cleanReceiptNo, transactionRef } = resolveReceiptIdentifiers(order);
 
-  const isPaid = order.paymentStatus === 'paid' || !!order.receipt?.receiptNumber;
+  // Date & time ("23 Nov 2026, 9:55 AM")
+  const dateObj = order.receipt?.issueDate || order.createdAt || new Date();
+  const receiptDateTime = new Date(dateObj).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true
+  });
+
+  const customerFullName =
+    order.contact?.name ||
+    `${addr.firstName || ''} ${addr.lastName || ''}`.trim() ||
+    order.user?.name ||
+    'Customer';
+  const customerEmail = order.contact?.email || addr.email || order.user?.email || '—';
+  const customerPhone = order.contact?.phone || addr.phone || order.user?.phone || '—';
+
+  const shippingTown = addr.town || addr.city || 'Bomet';
+  const rawCounty = addr.county || 'Bomet';
+  const shippingCounty = /county$/i.test(rawCounty.trim()) ? rawCounty.trim() : `${rawCounty.trim()} County`;
+  const shippingStreet = (addr.address || '').trim();
+  const deliveryLine1 = [shippingStreet, shippingTown].filter(Boolean).join(', ');
+  const deliveryLine2 = `${shippingCounty}, Kenya`;
+
   const getPaymentMethodLabel = (method) => {
-    if (!method) return 'M-Pesa Paybill';
+    if (!method) return 'M-Pesa';
     const m = String(method).toLowerCase();
     if (m === 'paybill') return 'M-Pesa Paybill';
     if (m === 'cod') return 'Cash on Delivery';
-    if (m === 'card') return 'Credit / Debit Card';
-    if (m === 'mpesa') return 'M-Pesa';
-    return method.toUpperCase();
+    if (m === 'card') return 'Card';
+    return 'M-Pesa';
   };
   const paymentMethodLabel = getPaymentMethodLabel(order.paymentMethod);
-  const paymentReference = order.receipt?.receiptNumber
-    || order.paymentConfirmation?.mpesaCode
-    || order.paymentReporting?.reportedMpesaCode
-    || order.transactionId
-    || (order.paymentMethod === 'paybill' ? `Paybill 516600 (Rerendet Farm • Acc: 934558 • Ref: ${order.orderNumber})` : 'Pending Verification');
+
+  const subtotal = Number(order.subtotal || order.itemsTotal || 0);
+  const shippingCost = Number(order.shippingCost ?? order.deliveryFee ?? 0);
+  const discount = Number(order.discountAmount ?? order.discount ?? 0);
+  const grandTotal = Number(order.totalAmount ?? order.total ?? 0);
+  const orderTax = Number(order.tax || 0);
+
+  const pdfHref = `/api/orders/${order._id || order.orderNumber}/receipt${accessToken ? `?token=${encodeURIComponent(accessToken)}` : ''}`;
 
   return (
     <div className="or-page">
-      {/* ── Top Floating Toolbar (No Print) ── */}
-      <div className="or-toolbar no-print">
-        <button className="or-back-btn" onClick={() => navigate(-1)}>
-          <FaArrowLeft /> Back
+      {/* Top Bar (hidden when printing) */}
+      <div className="or-topbar no-print">
+        <button type="button" className="or-back-btn" onClick={() => navigate(-1)}>
+          <FaArrowLeft size={12} /> Back
         </button>
-        <div className="or-toolbar-actions">
-          {(isPaid && order.receipt?.receiptNumber) && (
-            <a
-              href={`/api/orders/${order._id || order.orderNumber}/receipt`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="or-btn primary"
-              style={{ textDecoration: 'none', background: '#10B981', color: '#FFFFFF', borderColor: '#10B981', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-            >
-              <FaDownload /> Download PDF Receipt
-            </a>
-          )}
-          <button className="or-btn outline" onClick={handlePrint}>
-            <FaPrint /> Print {isPaid ? 'Receipt' : 'Invoice'}
-          </button>
-        </div>
+        {isPaid && (
+          <a href={pdfHref} target="_blank" rel="noopener noreferrer" className="or-pdf-link">
+            <FaDownload size={12} /> Official PDF
+          </a>
+        )}
       </div>
 
-      {/* ── Editorial Invoice Document Sheet ── */}
-      <motion.div
-        className="or-sheet"
-        ref={printRef}
-        initial={{ opacity: 0, y: 15 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4 }}
-      >
-        {/* Subtle decorative curves in upper corner */}
-        <svg className="or-sheet-curves" viewBox="0 0 480 240" fill="none">
-          <path
-            d="M50 0C160 80 320 60 480 180"
-            stroke="#D4AF37"
-            strokeWidth="1"
-            strokeDasharray="4 6"
-            opacity="0.4"
-          />
-          <path
-            d="M120 0C220 120 360 90 480 220"
-            stroke="#171311"
-            strokeWidth="0.8"
-            opacity="0.25"
-          />
-          <circle cx="430" cy="50" r="140" stroke="#E2DDD5" strokeWidth="1" />
-        </svg>
-
-        {/* Top Centered Brand Logo & Title */}
-        <div className="or-center-logo-header">
-          <img
-            src={store.logo || '/rerendet-logo.png'}
-            alt={store.name || 'Rerendet Coffee'}
-            className="or-center-brand-logo"
-            onError={(e) => {
-              e.target.src = '/rerendet-logo.png';
-            }}
-          />
-          <h2 className="or-center-brand-name">{store.name || 'RERENDET COFFEE ROASTERS'}</h2>
-          <p className="or-center-brand-sub">Great Rift Valley Highlands · Bomet, Kenya</p>
-        </div>
-
-        {/* ══ Upper Body Grid ══ */}
-        <div className="or-body-grid">
-          {/* ── Left Column: Giant Vertical Title + Client Info ── */}
-          <div className="or-left-col">
-            <div className="or-title-wrapper">
-              <h1 className="or-vertical-title">{isPaid ? 'Receipt.' : 'Invoice.'}</h1>
-              <div className="or-vertical-accent-line">
-                <div className="or-accent-dot" />
-              </div>
-            </div>
-
-            <div className="or-client-box">
-              <span className="or-label-sm">Invoice To :</span>
-              <h2 className="or-client-name">{clientName}</h2>
-              <p className="or-client-text">{clientPhone}</p>
-              <p className="or-client-text">{clientEmail}</p>
-              <p className="or-client-text">{clientLocation}</p>
-
-              <div className="or-paymethod-capsule">
-                <span className="or-paymethod-title">Payment Method</span>
-                <span className="or-paymethod-val">{paymentMethodLabel}</span>
-                <span
-                  className="or-paymethod-status"
-                  style={{ color: isPaid ? '#10B981' : '#F59E0B' }}
-                >
-                  {isPaid ? '✓ PAID IN FULL (Verified)' : '⏳ Awaiting Payment'}
-                </span>
-              </div>
-
-              <div className="or-three-dots">
-                <span />
-                <span />
-                <span />
-              </div>
+      {/* Official Receipt Sheet */}
+      <main className="or-sheet" ref={printRef}>
+        <header className="or-band">
+          <div className="or-brand-wrap">
+            <img
+              src={storeLogo}
+              alt={storeName}
+              className="or-logo"
+              onError={(e) => {
+                if (e.currentTarget.src.indexOf('rerendet-logo.png') === -1) {
+                  e.currentTarget.src = '/rerendet-logo.png';
+                } else {
+                  e.currentTarget.style.display = 'none';
+                }
+              }}
+            />
+            <div className="or-brand">
+              <h1>{storeName}</h1>
+              <p>
+                {storeAddress}
+                <br />
+                {storeEmail} · {storePhone}
+              </p>
             </div>
           </div>
 
-          {/* ── Right Column: Metadata & Items Table ── */}
-          <div className="or-right-col">
-            {/* Header Meta */}
-            <div className="or-header-meta">
-              {isPaid && order.receipt?.receiptNumber ? (
-                <>
-                  <div className="or-meta-item">
-                    <span className="or-meta-title">Receipt No :</span>
-                    <span className="or-meta-val" style={{ color: '#10B981', fontWeight: 800 }}>{order.receipt.receiptNumber}</span>
-                  </div>
-                  <div className="or-meta-item">
-                    <span className="or-meta-title">Order No :</span>
-                    <span className="or-meta-val">#{order.orderNumber}</span>
-                  </div>
-                </>
-              ) : (
-                <div className="or-meta-item">
-                  <span className="or-meta-title">Invoice No :</span>
-                  <span className="or-meta-val">No. {order.orderNumber}</span>
-                </div>
-              )}
+          <span className={`or-paid ${isPaid ? 'is-paid' : 'is-pending'}`}>
+            <i aria-hidden="true" />
+            {isPaid ? 'Paid' : 'Pending'}
+          </span>
+        </header>
 
-              {order.trackingNumber && (
-                <div className="or-meta-item">
-                  <span className="or-meta-title">Tracking ID :</span>
-                  <span className="or-meta-val" style={{ fontFamily: 'monospace', fontWeight: 800, color: '#1E3D2F' }}>{order.trackingNumber}</span>
-                </div>
-              )}
+        <section className="or-amount">
+          <small>{isPaid ? 'Total paid' : 'Total amount'}</small>
+          <strong>KES {formatKES(grandTotal)}</strong>
+          <span>
+            via {paymentMethodLabel} on {receiptDateTime}
+          </span>
+        </section>
 
-              <div className="or-meta-item">
-                <span className="or-meta-title">{isPaid ? 'Receipt Date:' : 'Invoice Date:'}</span>
-                <span className="or-meta-val">{invoiceDate}</span>
-              </div>
-
-              <div className="or-meta-item">
-                <span className="or-meta-title">Status :</span>
-                <span className="or-meta-val" style={{ color: isPaid ? '#10B981' : '#F59E0B', fontWeight: 700 }}>
-                  {isPaid ? 'PAID IN FULL (Verified)' : (order.paymentStatus === 'payment_reported' ? 'Payment Reported (Reviewing)' : 'Awaiting Payment')}
-                </span>
-              </div>
-
-              <div className="or-three-dots" style={{ justifyContent: 'flex-end', marginTop: '4px' }}>
-                <span />
-                <span />
-                <span />
-              </div>
-            </div>
-
-            {/* Editorial Table */}
-            <div className="or-table-container">
-              <table className="or-table">
-                <thead>
-                  <tr>
-                    <th className="col-no">No</th>
-                    <th className="col-desc">Description</th>
-                    <th className="col-amt">Amount</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.map((item, idx) => (
-                    <tr key={idx}>
-                      <td className="col-no">{idx + 1}.</td>
-                      <td className="col-desc">
-                        <div className="or-desc-name">{item.name}</div>
-                        <div className="or-desc-meta">
-                          {item.size || 'Standard 250g'} · Qty: {item.quantity}
-                        </div>
-                      </td>
-                      <td className="col-amt">
-                        KES {(item.price * item.quantity).toLocaleString()}
-                      </td>
-                    </tr>
-                  ))}
-
-                  {/* Shipping Fee if applicable */}
-                  {order.shippingCost > 0 && (
-                    <tr>
-                      <td className="col-no">{items.length + 1}.</td>
-                      <td className="col-desc">
-                        <div className="or-desc-name">Highland Express Delivery</div>
-                        <div className="or-desc-meta">Courier Dispatch to {addr.city || 'Destination'}</div>
-                      </td>
-                      <td className="col-amt">
-                        KES {order.shippingCost.toLocaleString()}
-                      </td>
-                    </tr>
-                  )}
-
-                  {/* Discount row if applicable */}
-                  {order.discountAmount > 0 && (
-                    <tr>
-                      <td className="col-no">—</td>
-                      <td className="col-desc">
-                        <div className="or-desc-name" style={{ color: '#10B981' }}>Special Promotion Applied</div>
-                        <div className="or-desc-meta">Coupon / Seasonal Perk</div>
-                      </td>
-                      <td className="col-amt" style={{ color: '#10B981' }}>
-                        − KES {order.discountAmount.toLocaleString()}
-                      </td>
-                    </tr>
-                  )}
-
-                  {/* Total Row */}
-                  <tr className="or-table-total-row">
-                    <td colSpan="2" style={{ fontWeight: 800 }}>Total</td>
-                    <td className="col-amt">
-                      KES {order.total?.toLocaleString()}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+        <dl className="or-meta">
+          <div>
+            <dt>Receipt no.</dt>
+            <dd>{cleanReceiptNo}</dd>
           </div>
-        </div>
+          <div>
+            <dt>Order no.</dt>
+            <dd>{order.orderNumber}</dd>
+          </div>
+          {transactionRef && (
+            <div>
+              <dt>M-Pesa transaction ref.</dt>
+              <dd>{transactionRef}</dd>
+            </div>
+          )}
+          {order.trackingNumber && (
+            <div>
+              <dt>Tracking code</dt>
+              <dd>{order.trackingNumber}</dd>
+            </div>
+          )}
+        </dl>
 
-        {/* Clean Minimalist Single-Page Roastery Footer */}
-        <div className="or-minimal-footer">
-          <div className="or-footer-divider" />
-          <p className="or-footer-policy">
-            Goods once sold are not returnable unless damaged upon delivery.
-          </p>
-          <p className="or-footer-contact">
-            Support Email: {store.email || 'rerendet@gmail.com'} &bull; Contact / WhatsApp: {store.phone || '+254 705 684 894'}
-          </p>
-          <p className="or-footer-estate">
-            {store.name || 'Rerendet Coffee Roasters Limited'} &bull; Bomet Highlands, Great Rift Valley, Kenya
-          </p>
-        </div>
+        <section className="or-parties">
+          <div>
+            <h2>Customer</h2>
+            <p>
+              <b>{customerFullName}</b>
+              <br />
+              {customerEmail}
+              <br />
+              {customerPhone}
+            </p>
+          </div>
+          <div>
+            <h2>Delivery address</h2>
+            <p>
+              {deliveryLine1}
+              <br />
+              {deliveryLine2}
+            </p>
+          </div>
+        </section>
 
-      </motion.div>
+        <section className="or-items" aria-label="Items">
+          {items.map((item, idx) => {
+            const itemQty = Number(item.quantity) || 1;
+            const unitPrice = Number(item.price ?? item.unitPrice ?? 0);
+            const lineTotal = itemQty * unitPrice;
+            const itemVariant = [item.size || '250g', item.grind ? item.grind : 'Whole beans'].join(' · ');
+
+            return (
+              <div key={idx} className="or-row">
+                <div>
+                  <b>{item.name || 'Rerendet AA Arabica Reserve'}</b>
+                  <div className="or-sub">{itemVariant}</div>
+                </div>
+                <div className="or-price">KES {formatKES(lineTotal)}</div>
+                <div className="or-sub">KES {formatKES(unitPrice)} each</div>
+                <div className="or-qty">Qty {itemQty}</div>
+              </div>
+            );
+          })}
+        </section>
+
+        <section className="or-totals">
+          <div>
+            <span className="or-k">Subtotal</span>
+            <span>KES {formatKES(subtotal)}</span>
+          </div>
+
+          {discount > 0 && (
+            <div>
+              <span className="or-k">Discount</span>
+              <span>− KES {formatKES(discount)}</span>
+            </div>
+          )}
+
+          {orderTax > 0 && (
+            <div>
+              <span className="or-k">VAT</span>
+              <span>KES {formatKES(orderTax)}</span>
+            </div>
+          )}
+
+          <div>
+            <span className="or-k">Delivery (Highland delivery)</span>
+            <span>{shippingCost > 0 ? `KES ${formatKES(shippingCost)}` : 'Free'}</span>
+          </div>
+
+          <div className="or-grand">
+            <span>{isPaid ? 'Total paid' : 'Total due'}</span>
+            <span>KES {formatKES(grandTotal)}</span>
+          </div>
+        </section>
+
+        <footer className="or-foot">
+          Goods once sold cannot be returned unless damaged in transit or incorrect upon delivery.
+          <br />
+          <br />
+          <b>Questions about your order?</b>
+          {storeEmail} · {storePhone}
+          <br />
+          <br />
+          Thank you for shopping with {storeName}.
+        </footer>
+      </main>
+
+      <div className="or-actions no-print">
+        <button type="button" className="or-action-btn" onClick={handlePrint}>
+          Print or save as PDF
+        </button>
+      </div>
     </div>
   );
 };

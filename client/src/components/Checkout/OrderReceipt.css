@@ -1,740 +1,508 @@
-/* OrderReceipt.css — Pixel-Perfect Luxury Editorial Invoice
-   Faithful recreation of Liceria-style Editorial Invoice with Rerendet Coffee Brand & Signature */
+/* OrderReceipt.css — Clean Editorial Receipt (Neutral Stone & Crisp Ink, No KRA, No Excess Green) */
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Inter:wght@400;500;600;700&display=swap');
 
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800;900&family=Playfair+Display:ital,wght@0,600;0,700;0,900;1,600&family=JetBrains+Mono:wght@500;700&display=swap');
-
-:root {
-  --inv-bg-page: #ECE8E1;
-  --inv-sheet-bg: #FFFFFF;
-  --inv-dark-footer: #171311;
-  --inv-dark-pill: #1C1715;
-  --inv-text-main: #14100D;
-  --inv-text-muted: #6B635B;
-  --inv-text-light: #F7F4EF;
-  --inv-gold: #D4AF37;
-  --inv-gold-subtle: rgba(212, 175, 55, 0.15);
-  --inv-line: #E2DDD5;
-}
-
-[data-theme='dark'] {
-  --inv-bg-page: #0C0806;
-}
-
-/* ══ Page Container ════════════════════════════════════════════════ */
 .or-page {
+  --or-page-bg: #efeeea;
+  --or-paper: #ffffff;
+  --or-ink: #18181b;
+  --or-muted: #6b6b70;
+  --or-line: #e5e5e1;
+  --or-tint: #f7f7f5;
+  --or-header-bg: #fafaf8;
+
   min-height: 100vh;
-  background: var(--inv-bg-page);
-  padding: 6.5rem 1rem 4rem;
-  font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
-  color: var(--inv-text-main);
+  background: var(--or-page-bg);
+  font: 15px/1.5 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: var(--or-ink);
+  padding: 28px 12px 48px;
   box-sizing: border-box;
 }
 
-/* ══ Centered Brand Header ══════════════════════════════════════════ */
-.or-center-logo-header {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: 2.2rem 2rem 0.5rem;
-  position: relative;
-  z-index: 2;
+/* Dark theme darkens only the outer backdrop while keeping the paper sheet crisp white */
+[data-theme='dark'] .or-page {
+  --or-page-bg: #15161D;
 }
 
-.or-center-brand-logo {
-  height: 62px;
-  max-width: 220px;
-  width: auto;
-  object-fit: contain;
-  margin-bottom: 0.6rem;
-  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.08));
-}
-
-.or-center-brand-name {
-  font-family: var(--font-heading, 'Outfit', sans-serif);
-  font-size: 1.05rem;
-  font-weight: 800;
-  letter-spacing: 2px;
-  color: #171311;
-  margin: 0 0 3px;
-  text-transform: uppercase;
-}
-
-.or-center-brand-sub {
-  font-size: 0.78rem;
-  font-weight: 500;
-  color: #7A6E65;
-  letter-spacing: 0.5px;
-  margin: 0;
-}
-
-/* ══ Minimal Single-Page Roastery Footer ════════════════════════════ */
-.or-minimal-footer {
-  padding: 1.25rem 3rem 1.85rem;
-  position: relative;
-  z-index: 2;
+.or-page * {
   box-sizing: border-box;
-  margin-top: auto;
-  text-align: center;
 }
 
-.or-footer-divider {
-  width: 100%;
-  height: 1px;
-  background: var(--inv-line, #E2DDD5);
-  margin-bottom: 0.85rem;
-}
-
-.or-footer-policy {
-  font-size: 0.82rem;
-  font-weight: 700;
-  color: #475569;
-  margin: 0 0 5px;
-  letter-spacing: 0.2px;
-}
-
-.or-footer-contact {
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: #0F172A;
-  margin: 0 0 4px;
-}
-
-.or-footer-estate {
-  font-size: 0.74rem;
-  color: #94A3B8;
-  margin: 0;
-  letter-spacing: 0.4px;
-}
-
-.or-footer-row {
+/* ── Top Navigation Bar (No-Print) ── */
+.or-topbar {
+  max-width: 640px;
+  margin: 0 auto 12px;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  font-size: 0.76rem;
-  color: #7A6E65;
-  font-weight: 600;
-}
-
-.or-footer-dot {
-  color: var(--inv-gold, #D4AF37);
-  font-size: 0.85rem;
-}
-
-/* Payment Method Capsule (Left Column) */
-.or-paymethod-capsule {
-  background: #F4F1EA;
-  border: 1px solid #E5DFC4;
-  border-radius: 10px;
-  padding: 10px 14px;
-  margin-top: 14px;
-  text-align: left;
-}
-
-.or-paymethod-title {
-  display: block;
-  font-size: 0.7rem;
-  font-weight: 800;
-  color: #8A7C70;
-  text-transform: uppercase;
-  letter-spacing: 0.8px;
-  margin-bottom: 2px;
-}
-
-.or-paymethod-val {
-  display: block;
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: #171311;
-  margin-bottom: 3px;
-}
-
-.or-paymethod-status {
-  display: inline-block;
-  font-size: 0.76rem;
-  font-weight: 700;
-}
-
-@media (max-width: 768px) {
-  .or-page {
-    padding: 5rem 0.5rem 3rem;
-  }
-}
-
-/* ══ Floating Action Toolbar (Hides on Print) ═════════════════════ */
-.or-toolbar {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
-  max-width: 820px;
-  margin: 0 auto 1.5rem;
-  gap: 1rem;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
 }
 
-.or-back-btn {
+.or-back-btn,
+.or-pdf-link {
   display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background: #FFFFFF;
-  border: 1px solid var(--inv-line);
-  padding: 0.6rem 1.1rem;
-  border-radius: 12px;
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: var(--inv-text-main);
-  cursor: pointer;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
-  transition: all 0.2s ease;
-}
-
-.or-back-btn:hover {
-  border-color: var(--inv-gold);
-  color: var(--inv-gold);
-}
-
-.or-toolbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.or-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0.65rem 1.25rem;
-  border-radius: 12px;
-  font-size: 0.85rem;
-  font-weight: 800;
-  cursor: pointer;
-  border: none;
-  transition: all 0.25s ease;
-  font-family: inherit;
-}
-
-.or-btn.outline {
-  background: #FFFFFF;
-  border: 1px solid var(--inv-line);
-  color: var(--inv-text-main);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
-}
-
-.or-btn.outline:hover {
-  border-color: var(--inv-gold);
-  color: var(--inv-gold);
-}
-
-.or-btn.primary {
-  background: var(--inv-dark-footer);
-  color: #FFFFFF;
-  border: 1px solid var(--inv-gold);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
-}
-
-.or-btn.primary:hover {
-  background: #2B211D;
-  transform: translateY(-1px);
-}
-
-/* ══ Editorial Invoice Document Sheet ═════════════════════════════ */
-.or-sheet {
-  max-width: 820px;
-  margin: 0 auto;
-  background: var(--inv-sheet-bg);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.15), 0 2px 8px rgba(0, 0, 0, 0.05);
-  position: relative;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  box-sizing: border-box;
-}
-
-/* Top guilloche curves / background line art */
-.or-sheet-curves {
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: 480px;
-  height: 240px;
-  pointer-events: none;
-  opacity: 0.55;
-  z-index: 1;
-}
-
-/* ══ Upper White Body Grid ═════════════════════════════════════════ */
-.or-body-grid {
-  display: grid;
-  grid-template-columns: 220px 1fr;
-  padding: 1.25rem 3rem 1.25rem;
-  gap: 2.25rem;
-  position: relative;
-  z-index: 2;
-  box-sizing: border-box;
-}
-
-@media (max-width: 768px) {
-  .or-body-grid {
-    grid-template-columns: 1fr;
-    padding: 1.25rem 1.25rem 1.5rem;
-    gap: 1.75rem;
-  }
-}
-
-/* ── Left Column: Vertical "Invoice." + Client Info ── */
-.or-left-col {
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-start;
-  gap: 1.15rem;
-  position: relative;
-}
-
-.or-title-wrapper {
-  display: flex;
-  align-items: flex-start;
-  gap: 1.25rem;
-  min-height: 185px;
-}
-
-/* Giant vertical "Invoice." title matching mockup */
-.or-vertical-title {
-  writing-mode: vertical-rl;
-  transform: rotate(180deg);
-  font-family: var(--font-heading);
-  font-size: 4.25rem;
-  font-weight: 900;
-  letter-spacing: -2px;
-  color: #171311;
-  line-height: 0.9;
-  user-select: none;
-  margin: 0;
-}
-
-@media (max-width: 768px) {
-  .or-vertical-title {
-    writing-mode: horizontal-tb;
-    transform: none;
-    font-size: 3.2rem;
-  }
-
-  .or-title-wrapper {
-    min-height: auto;
-  }
-}
-
-/* Thin vertical line with terminal dot */
-.or-vertical-accent-line {
-  width: 2px;
-  height: 165px;
-  background: #171311;
-  position: relative;
-  margin-top: 6px;
-}
-
-.or-accent-dot {
-  position: absolute;
-  bottom: 0;
-  left: 50%;
-  transform: translate(-50%, 50%);
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  background: #171311;
-}
-
-@media (max-width: 768px) {
-  .or-vertical-accent-line {
-    display: none;
-  }
-}
-
-/* Invoice To block */
-.or-client-box {
-  margin-top: 0.25rem;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.or-label-sm {
-  font-size: 0.85rem;
-  font-weight: 800;
-  color: var(--inv-text-main);
-  margin-bottom: 2px;
-}
-
-.or-client-name {
-  font-size: 1.05rem;
-  font-weight: 800;
-  color: #171311;
-  margin: 0 0 4px;
-}
-
-.or-client-text {
-  font-size: 0.82rem;
-  color: var(--inv-text-muted);
-  line-height: 1.45;
-  margin: 0;
-}
-
-/* Decorative 3-dot bullet mark */
-.or-three-dots {
-  display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 0.75rem;
+  font: 500 13.5px/1 'Inter', system-ui, sans-serif;
+  background: #ffffff;
+  color: #18181b;
+  border: 1px solid #deded9;
+  border-radius: 8px;
+  padding: 8px 14px;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
-.or-three-dots span {
+.or-back-btn:hover,
+.or-pdf-link:hover {
+  background: #f5f5f3;
+  border-color: #c7c7c0;
+  color: #18181b;
+}
+
+/* ── Receipt Paper Sheet ── */
+.or-sheet {
+  max-width: 640px;
+  margin: 0 auto;
+  background: var(--or-paper);
+  color: var(--or-ink);
+  border-radius: 10px;
+  border: 1px solid rgba(24, 24, 27, 0.07);
+  overflow: hidden;
+  box-shadow: 0 2px 18px rgba(0, 0, 0, 0.08);
+}
+
+/* ── 1. Header Band (Logo + Brand + Subtle Status Pill) ── */
+.or-band {
+  background: var(--or-header-bg);
+  border-bottom: 1px solid var(--or-line);
+  padding: 24px 28px;
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.or-brand-wrap {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.or-logo {
+  height: 56px;
+  width: auto;
+  max-width: 72px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.or-brand h1 {
+  font: 700 24px/1.15 'Fraunces', Georgia, serif;
+  color: var(--or-ink);
+  margin: 0 0 5px;
+  letter-spacing: 0.01em;
+}
+
+.or-brand p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--or-muted);
+}
+
+.or-paid {
+  background: #ffffff;
+  color: var(--or-ink);
+  border: 1px solid var(--or-line);
+  font-weight: 600;
+  font-size: 13.5px;
+  padding: 5px 13px;
+  border-radius: 99px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.or-paid i {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #171311;
-}
-
-/* ── Right Column: Header Capsule & Items Table ── */
-.or-right-col {
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-start;
-  gap: 0.85rem;
-}
-
-/* Header with metadata */
-.or-header-meta {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  text-align: right;
-  margin-bottom: 1.35rem;
-}
-
-/* Brand Logo in Editorial Header */
-.or-brand-logo-wrap {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  margin-bottom: 1.25rem;
-}
-
-.or-brand-logo {
-  height: 58px;
-  max-width: 220px;
-  width: auto;
-  object-fit: contain;
-  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.08));
-}
-
-/* Dark capsule brand pill (fallback) */
-.or-brand-capsule {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  background: var(--inv-dark-pill);
-  border: 1px solid rgba(212, 175, 55, 0.3);
-  padding: 0.65rem 1.4rem;
-  border-radius: 999px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.15);
-  margin-bottom: 1.25rem;
-}
-
-.or-capsule-name {
-  font-family: var(--font-heading, 'Outfit', sans-serif);
-  font-size: 1.05rem;
-  font-weight: 700;
-  color: #FAF5F0;
-  letter-spacing: 0.5px;
-}
-
-.or-capsule-emblem {
-  width: 26px;
-  height: 26px;
-  object-fit: contain;
-  filter: drop-shadow(0 2px 6px rgba(212, 175, 55, 0.4));
-}
-
-.or-meta-item {
-  margin-bottom: 0.65rem;
-}
-
-.or-meta-title {
-  font-size: 0.88rem;
-  font-weight: 800;
-  color: #171311;
+  background: #18181b;
   display: block;
 }
 
-.or-meta-val {
-  font-size: 0.86rem;
-  color: var(--inv-text-muted);
+.or-paid.is-paid i {
+  background: #228b54;
+}
+
+.or-paid.is-pending i {
+  background: #d97706;
+}
+
+/* ── 2. Total Paid Hero ── */
+.or-amount {
+  padding: 26px 28px 8px;
+}
+
+.or-amount small {
+  display: block;
+  color: var(--or-muted);
+  font-size: 13px;
   font-weight: 500;
+}
+
+.or-amount strong {
   display: block;
+  font: 700 42px/1.1 'Fraunces', Georgia, serif;
+  color: var(--or-ink);
+  margin-top: 3px;
+  letter-spacing: -0.015em;
 }
 
-/* ── Minimal Editorial Table ── */
-.or-table-container {
-  width: 100%;
-  margin-top: auto;
+.or-amount span {
+  display: block;
+  margin-top: 4px;
+  color: var(--or-muted);
+  font-size: 13px;
 }
 
-.or-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.or-table thead tr {
-  border-bottom: 2.5px solid #171311;
-}
-
-.or-table th {
-  padding: 0.75rem 0.5rem;
-  font-size: 0.88rem;
-  font-weight: 800;
-  color: #171311;
-  text-align: left;
-}
-
-.or-table th.col-no {
-  width: 12%;
-}
-
-.or-table th.col-desc {
-  width: 63%;
-}
-
-.or-table th.col-amt {
-  width: 25%;
-  text-align: right;
-}
-
-.or-table tbody tr {
-  border-bottom: 1px solid var(--inv-line);
-}
-
-.or-table td {
-  padding: 1rem 0.5rem;
-  font-size: 0.88rem;
-  color: #2B231E;
-  vertical-align: middle;
-}
-
-.or-table td.col-no {
-  font-weight: 600;
-  color: var(--inv-text-muted);
-}
-
-.or-table td.col-desc {
-  font-weight: 600;
-}
-
-.or-desc-name {
-  font-size: 0.92rem;
-  font-weight: 700;
-  color: #171311;
-}
-
-.or-desc-meta {
-  font-size: 0.76rem;
-  color: var(--inv-text-muted);
-  margin-top: 2px;
-}
-
-.or-table td.col-amt {
-  text-align: right;
-  font-weight: 700;
-  color: #171311;
-}
-
-/* Table Total Row */
-.or-table-total-row {
-  border-top: 1.5px solid #171311;
-  border-bottom: 2px solid #171311;
-}
-
-.or-table-total-row td {
-  padding: 1.15rem 0.5rem;
-  font-size: 1.05rem;
-  font-weight: 800;
-  color: #171311;
-}
-
-.or-table-total-row td.col-amt {
-  font-size: 1.15rem;
-  color: #171311;
-}
-
-/* ══ Lower Dark Espresso Banner ════════════════════════════════════ */
-.or-dark-banner {
-  background: var(--inv-dark-footer);
-  color: var(--inv-text-light);
-  padding: 2.75rem 3.5rem;
+/* ── 3. Metadata Grid ── */
+.or-meta {
   display: grid;
-  grid-template-columns: 240px 1fr;
-  gap: 2.5rem;
-  position: relative;
-  overflow: hidden;
-  box-sizing: border-box;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 14px 20px;
+  margin: 18px 28px;
+  padding: 16px 18px;
+  background: var(--or-tint);
+  border: 1px solid var(--or-line);
+  border-radius: 8px;
 }
 
-@media (max-width: 768px) {
-  .or-dark-banner {
-    grid-template-columns: 1fr;
-    padding: 2.25rem 1.5rem;
-    gap: 2rem;
-  }
-}
-
-/* 4x4 Gold Dot Matrix Pattern */
-.or-dot-grid {
-  position: absolute;
-  display: grid;
-  grid-template-columns: repeat(4, 5px);
-  grid-gap: 8px;
-  pointer-events: none;
-  opacity: 0.85;
-}
-
-.or-dot-grid.top-right {
-  top: 1.75rem;
-  right: 2.5rem;
-}
-
-.or-dot-grid.bottom-left {
-  bottom: 1.25rem;
-  left: 1.5rem;
-}
-
-.or-dot-grid span {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--inv-gold);
-}
-
-/* ── Signature Section (Left) ── */
-.or-signature-block {
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  position: relative;
-  z-index: 2;
-}
-
-.or-signature-area {
-  min-height: 80px;
-  display: flex;
-  align-items: flex-end;
-  margin-bottom: 0.5rem;
-}
-
-/* Image signature if uploaded in admin */
-.or-signature-img {
-  max-width: 170px;
-  max-height: 80px;
-  object-fit: contain;
-  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.4));
-}
-
-/* Handwritten script signature fallback */
-.or-signature-cursive {
-  font-family: 'Playfair Display', cursive, serif;
-  font-style: italic;
-  font-size: 2.6rem;
-  color: var(--inv-gold);
-  line-height: 1;
-  letter-spacing: 1px;
-}
-
-.or-signatory-name {
-  font-size: 0.92rem;
-  font-weight: 700;
-  color: #FFFFFF;
+.or-meta dt {
+  font-size: 12px;
+  color: var(--or-muted);
   margin: 0;
-  letter-spacing: 0.3px;
-  border-top: 1px solid rgba(212, 175, 55, 0.4);
-  padding-top: 6px;
-  display: inline-block;
-  max-width: 200px;
 }
 
-/* ── Payment Details & Notes (Right) ── */
-.or-details-block {
-  display: flex;
-  flex-direction: column;
-  gap: 1.35rem;
-  position: relative;
-  z-index: 2;
+.or-meta dd {
+  margin: 2px 0 0;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--or-ink);
+  overflow-wrap: anywhere;
 }
 
-.or-banner-section-title {
-  font-size: 0.95rem;
-  font-weight: 800;
-  color: var(--inv-gold);
+/* ── 4. Customer & Delivery Address ── */
+.or-parties {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 18px 24px;
+  padding: 6px 28px 18px;
+}
+
+.or-parties h2 {
+  font-size: 12px;
+  color: var(--or-muted);
+  font-weight: 500;
   margin: 0 0 4px;
-  letter-spacing: 0.3px;
+  text-transform: none;
+  letter-spacing: 0;
 }
 
-.or-banner-text {
-  font-size: 0.84rem;
-  line-height: 1.5;
-  color: #D3CDC6;
+.or-parties p {
   margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--or-ink);
+  overflow-wrap: anywhere;
 }
 
-.or-banner-text strong {
-  color: #FFFFFF;
+.or-parties b {
+  font-weight: 600;
 }
 
-/* ══ Print Stylesheet (Clean A4 Paper Export) ═════════════════════ */
+/* ── 5. Items List ── */
+.or-items {
+  margin: 0 28px;
+  border-top: 1px solid var(--or-line);
+}
+
+.or-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--or-line);
+}
+
+.or-row b {
+  font-weight: 600;
+  color: var(--or-ink);
+}
+
+.or-row .or-sub {
+  color: var(--or-muted);
+  font-size: 13px;
+}
+
+.or-row .or-price {
+  font-weight: 600;
+  text-align: right;
+  color: var(--or-ink);
+}
+
+.or-row .or-qty {
+  color: var(--or-muted);
+  font-size: 13px;
+  text-align: right;
+}
+
+/* ── 6. Totals Breakdown ── */
+.or-totals {
+  margin: 8px 28px 0;
+}
+
+.or-totals > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 5px 0;
+  font-size: 14px;
+  color: var(--or-ink);
+}
+
+.or-totals .or-k {
+  color: var(--or-muted);
+}
+
+.or-totals .or-grand {
+  border-top: 2px solid var(--or-ink);
+  margin-top: 8px;
+  padding-top: 12px;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--or-ink);
+}
+
+.or-totals .or-grand span:last-child {
+  color: var(--or-ink);
+}
+
+/* ── 7. Footer ── */
+.or-foot {
+  margin-top: 26px;
+  padding: 18px 28px 24px;
+  background: var(--or-tint);
+  border-top: 1px solid var(--or-line);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--or-muted);
+  text-align: center;
+}
+
+.or-foot b {
+  color: var(--or-ink);
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+
+/* ── Bottom Print Action ── */
+.or-actions {
+  max-width: 640px;
+  margin: 16px auto 0;
+  text-align: center;
+}
+
+.or-action-btn {
+  font: 600 14px 'Inter', system-ui, sans-serif;
+  background: #18181b;
+  color: #ffffff;
+  border: 0;
+  border-radius: 8px;
+  padding: 11px 22px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.or-action-btn:hover {
+  background: #2c2c31;
+}
+
+.or-action-btn:focus-visible {
+  outline: 3px solid #a1a1aa;
+  outline-offset: 2px;
+}
+
+/* ── Loading & Error States ── */
+.or-state-card {
+  max-width: 420px;
+  margin: 72px auto;
+  text-align: center;
+  background: #ffffff;
+  color: #18181b;
+  padding: 40px 28px;
+  border-radius: 10px;
+  border: 1px solid #e5e5e1;
+}
+
+.or-state-card h2 {
+  font: 700 20px/1.2 'Fraunces', Georgia, serif;
+  color: #18181b;
+  margin: 0 0 16px;
+}
+
+.or-state-card p {
+  margin: 0;
+  color: #6b6b70;
+  font-size: 14px;
+}
+
+.or-spinner {
+  width: 34px;
+  height: 34px;
+  border: 3px solid #e5e5e1;
+  border-top-color: #18181b;
+  border-radius: 50%;
+  animation: or-spin 0.8s linear infinite;
+  margin: 0 auto 14px;
+}
+
+@keyframes or-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.or-error-icon {
+  font-size: 32px;
+  color: #71717a;
+  margin-bottom: 12px;
+}
+
+/* ── Mobile Padding Adjustments ── */
+@media (max-width: 520px) {
+  .or-band {
+    padding: 20px 18px;
+  }
+
+  .or-amount {
+    padding: 22px 18px 6px;
+  }
+
+  .or-amount strong {
+    font-size: 34px;
+  }
+
+  .or-meta,
+  .or-items,
+  .or-totals {
+    margin-left: 18px;
+    margin-right: 18px;
+  }
+
+  .or-parties {
+    padding-left: 18px;
+    padding-right: 18px;
+  }
+
+  .or-foot {
+    padding-left: 18px;
+    padding-right: 18px;
+  }
+}
+
+/* ── Print Styles ── */
+@page {
+  size: A4 portrait;
+  margin: 12mm 14mm;
+}
+
 @media print {
-  @page {
-    size: A4 portrait;
-    margin: 0;
-  }
-
   body {
-    background: #FFFFFF !important;
-    color: #000000 !important;
-  }
-
-  header,
-  footer,
-  .header,
-  .footer,
-  .or-toolbar,
-  .no-print,
-  .oc-modal-header,
-  .oc-modal-footer,
-  .oc-actions-group,
-  .whatsapp-fab-button,
-  .back-to-top {
-    display: none !important;
+    background: #ffffff !important;
   }
 
   .or-page {
+    background: #ffffff !important;
     padding: 0 !important;
-    background: #FFFFFF !important;
     min-height: auto !important;
+  }
+
+  .no-print,
+  .or-topbar,
+  .or-actions {
+    display: none !important;
   }
 
   .or-sheet {
     box-shadow: none !important;
+    border-radius: 0 !important;
+    border: 0 !important;
     max-width: 100% !important;
-    width: 100% !important;
-    margin: 0 !important;
-    page-break-after: avoid !important;
   }
 
-  .or-dark-banner {
-    -webkit-print-color-adjust: exact !important;
-    print-color-adjust: exact !important;
+  .or-band,
+  .or-foot,
+  .or-meta,
+  .or-paid i {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   ORDER RECEIPT & INVOICE SHEET MOBILE POLISH
+══════════════════════════════════════════════════════════════════ */
+@media (max-width: 580px) {
+  .or-band {
+    padding: 18px 16px;
+    flex-wrap: wrap;
+    gap: 12px;
   }
 
-  .or-body-grid {
-    padding: 2.5rem 3rem 2rem !important;
+  .or-brand-wrap {
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .or-brand h1 {
+    font-size: 19px;
+  }
+
+  .or-amount {
+    padding: 18px 16px 8px;
+  }
+
+  .or-amount strong {
+    font-size: clamp(26px, 8vw, 36px);
+  }
+
+  .or-meta {
+    margin: 14px 16px;
+    padding: 12px 14px;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px 14px;
+  }
+
+  .or-parties {
+    padding: 0 16px;
+    grid-template-columns: 1fr !important;
+    gap: 14px;
+  }
+
+  .or-items,
+  .or-totals,
+  .or-foot {
+    padding-left: 16px !important;
+    padding-right: 16px !important;
+  }
+
+  .or-row {
+    gap: 4px 10px;
   }
 }

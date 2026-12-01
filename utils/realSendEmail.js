@@ -21,7 +21,7 @@ const realSendEmail = async (options) => {
 
     // Determine config source: DB or ENV
     let transporterConfig = null;
-    let fromEmail = process.env.EMAIL_FROM || '"Rerendet Coffee" <noreply@rerendetcoffee.com>';
+    let fromEmail = process.env.EMAIL_FROM;
 
     if (emailConfig && emailConfig.enabled && emailConfig.host) {
       console.log('🔧 Using DB SMTP Configuration:', emailConfig.host);
@@ -37,6 +37,21 @@ const realSendEmail = async (options) => {
       if (emailConfig.from) {
         fromEmail = emailConfig.from;
       }
+    } else if (process.env.EMAIL_HOST && process.env.EMAIL_USER && (process.env.EMAIL_PASS || process.env.EMAIL_PASSWORD)) {
+      const port = Number(process.env.EMAIL_PORT) || 587;
+      console.log(`🔧 Using ENV SMTP Configuration: ${process.env.EMAIL_HOST}:${port}`);
+      transporterConfig = {
+        host: process.env.EMAIL_HOST,
+        port,
+        secure: port === 465,
+        auth: {
+          user: process.env.EMAIL_USER,
+          pass: process.env.EMAIL_PASS || process.env.EMAIL_PASSWORD,
+        },
+      };
+      if (!fromEmail && process.env.EMAIL_USER) {
+        fromEmail = `"${process.env.EMAIL_FROM_NAME || 'Rerendet Coffee'}" <${process.env.EMAIL_USER}>`;
+      }
     } else if (process.env.EMAIL_USER && (process.env.EMAIL_PASS || process.env.EMAIL_PASSWORD)) {
       console.log('🔧 Using ENV SMTP Configuration (Gmail Fallback)');
       transporterConfig = {
@@ -46,9 +61,16 @@ const realSendEmail = async (options) => {
           pass: process.env.EMAIL_PASS || process.env.EMAIL_PASSWORD,
         },
       };
+      if (!fromEmail && process.env.EMAIL_USER) {
+        fromEmail = `"${process.env.EMAIL_FROM_NAME || 'Rerendet Coffee'}" <${process.env.EMAIL_USER}>`;
+      }
     } else {
       console.warn('⚠️ No email credentials found (DB or ENV).');
       transporterConfig = null;
+    }
+
+    if (!fromEmail) {
+      fromEmail = `"${process.env.EMAIL_FROM_NAME || 'Rerendet Coffee'}" <${process.env.EMAIL_USER || 'noreply@rerendetcoffee.com'}>`;
     }
 
     if (!transporterConfig || isMock) {
@@ -68,13 +90,22 @@ const realSendEmail = async (options) => {
 
     const transporter = nodemailer.createTransport(transporterConfig);
 
+    const normalizedAttachments = Array.isArray(options.attachments)
+      ? options.attachments.map((att) => {
+          if (att?.content && typeof att.content === 'object' && att.content.type === 'Buffer' && Array.isArray(att.content.data)) {
+            return { ...att, content: Buffer.from(att.content.data) };
+          }
+          return att;
+        })
+      : options.attachments;
+
     const mailOptions = {
       from: fromEmail,
       to: options.to || options.email,
       subject: options.subject,
       text: options.text,
       html: options.html,
-      attachments: options.attachments,
+      attachments: normalizedAttachments,
     };
 
     const info = await transporter.sendMail(mailOptions);

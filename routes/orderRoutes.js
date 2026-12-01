@@ -14,48 +14,59 @@ import {
   getCancelOrderWarning,
   getOrderAggregates,
   updateRoastStage,
+  lookupOrdersByPhone,
+  lookupOrderStatusByCode,
   trackOrderPublic,
   reportPayment,
   confirmDeliveryCustomer,
   downloadOrderReceipt,
-  validateCart
+  validateCart,
+  streamOrderUpdates
 } from '../controllers/orderController.js';
-import { protect, admin } from '../middleware/authMiddleware.js';
-import { checkoutLimiter, trackingLimiter } from '../middleware/checkoutRateLimit.js';
+import {
+  processMpesaPayment,
+  getOrderStatus,
+  submitManualPaymentClaim
+} from '../controllers/paymentController.js';
+import { optionalAuth, protect, admin } from '../middleware/authMiddleware.js';
+import { checkoutLimiter, paymentLimiter, trackingLimiter, paymentReportLimiter } from '../middleware/checkoutRateLimit.js';
 
 const router = express.Router();
 
-// Public routes
-router.post('/validate-cart', validateCart);
-router.post('/shipping-cost', calculateShippingCost);
-router.get('/track/:id', trackingLimiter, trackOrderPublic);
-router.post('/track/:id/report-payment', trackingLimiter, reportPayment);
-router.post('/track/:id/confirm-delivery', confirmDeliveryCustomer);
-router.post('/:id/report-payment', trackingLimiter, reportPayment);
+// Public & guest-compatible routes (optionalAuth sets req.user or req.guest)
+router.post('/validate-cart', optionalAuth, validateCart);
+router.post('/shipping-cost', optionalAuth, calculateShippingCost);
+router.post('/validate-coupon', optionalAuth, validateCoupon);
+router.post('/abandoned', optionalAuth, logAbandonedCheckout);
+router.post('/', optionalAuth, checkoutLimiter, createOrder);
+router.post('/:id/pay', optionalAuth, paymentLimiter, processMpesaPayment);
+router.post('/:id/claim-payment', optionalAuth, trackingLimiter, submitManualPaymentClaim);
+router.get('/:id/status', optionalAuth, trackingLimiter, getOrderStatus);
+router.get('/track/by-phone', optionalAuth, trackingLimiter, lookupOrdersByPhone);
+router.get('/track/by-code/:code', optionalAuth, trackingLimiter, lookupOrderStatusByCode);
+router.get('/track/:id/live', optionalAuth, streamOrderUpdates);
+router.get('/track/:id', optionalAuth, trackingLimiter, trackOrderPublic);
+router.post('/track/:id/report-payment', optionalAuth, paymentReportLimiter, reportPayment);
+router.post('/track/:id/confirm-delivery', optionalAuth, confirmDeliveryCustomer);
+router.post('/:id/report-payment', optionalAuth, paymentReportLimiter, reportPayment);
 
-// Protected routes
-router.use(protect);
-
-// Customer routes - Apply rate limiting to checkout
-router.post('/validate-coupon', validateCoupon);
-router.post('/abandoned', logAbandonedCheckout);
-router.post('/', checkoutLimiter, createOrder);
-router.get('/my', getUserOrders);
-router.post('/:id/confirm-delivery', confirmDeliveryCustomer);
-router.get('/:id/cancel-warning', getCancelOrderWarning);
-router.post('/:id/cancel', cancelOrder);
-router.put('/:id/cancel', cancelOrder);
-router.get('/:id/receipt', downloadOrderReceipt);
+// Authenticated customer & admin routes
+router.get('/my', protect, getUserOrders);
+router.post('/:id/confirm-delivery', protect, confirmDeliveryCustomer);
+router.get('/:id/cancel-warning', protect, getCancelOrderWarning);
+router.post('/:id/cancel', protect, cancelOrder);
+router.put('/:id/cancel', protect, cancelOrder);
+router.get('/:id/receipt', optionalAuth, downloadOrderReceipt);
 
 // Admin routes — MUST be before /:id to avoid being swallowed by the wildcard
-router.get('/abandoned', admin, getAbandonedCheckouts);
-router.get('/reports/aggregates', admin, getOrderAggregates);
-router.get('/', admin, getOrders);
-router.put('/:id/status', admin, updateOrderStatus);
-router.put('/:id/roast-stage', admin, updateRoastStage);
+router.get('/abandoned', protect, admin, getAbandonedCheckouts);
+router.get('/reports/aggregates', protect, admin, getOrderAggregates);
+router.get('/', protect, admin, getOrders);
+router.put('/:id/status', protect, admin, updateOrderStatus);
+router.put('/:id/roast-stage', protect, admin, updateRoastStage);
 
 // /:id routes LAST — wildcard must not swallow named routes above
-router.get('/:id', getOrderById);
-router.get('/:id/invoice', generateOrderInvoice);
+router.get('/:id', optionalAuth, trackingLimiter, getOrderById);
+router.get('/:id/invoice', optionalAuth, generateOrderInvoice);
 
 export default router;

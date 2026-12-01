@@ -115,13 +115,7 @@ const Footer = () => {
               )}
 
               <a
-                href={
-                  social.whatsapp
-                    ? (social.whatsapp.startsWith('http')
-                      ? social.whatsapp
-                      : `https://wa.me/${social.whatsapp.replace(/\D/g, '')}`)
-                    : getWhatsAppLink(publicSettings)
-                }
+                href={getWhatsAppLink(publicSettings)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="footer-social-icon"

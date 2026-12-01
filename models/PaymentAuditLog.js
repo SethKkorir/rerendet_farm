@@ -19,7 +19,10 @@ const paymentAuditLogSchema = new mongoose.Schema(
       required: true,
       enum: [
         'CALLBACK_RECEIVED',         // Webhook hit our endpoint
+        'CALLBACK_UNMATCHED',        // Callback is stored but has no matching attempt yet
+        'PAYMENT_REVIEW_REQUIRED',   // Callback/query requires a human financial review
         'IDEMPOTENCY_HIT',           // Duplicate callback blocked
+        'PAYMENT_ATTEMPT_FAILED',    // One payment attempt failed; order may be retried
         'ORDER_PAID',                // Order successfully marked paid
         'ORDER_FAILED',              // Payment failure recorded on order
         'DLQ_ENQUEUED',              // Callback crashed → sent to Dead Letter Queue
@@ -29,6 +32,17 @@ const paymentAuditLogSchema = new mongoose.Schema(
         'RECONCILIATION_QUERY_FAILED', // Safaricom query failed during reconciliation
         'EMAIL_DISPATCHED',          // Confirmation email enqueued to emailQueue
         'ADMIN_ALERTED',             // Admin notification sent
+        'C2B_MATCHED',               // C2B confirmation matched order
+        'C2B_UNMATCHED',             // C2B confirmation unmatched
+        'C2B_OVERPAYMENT',           // C2B amount exceeds outstanding balance
+        'PAYMENT_REPORTED',          // Customer submitted payment report
+        'PAYMENT_REPORT_UPDATED',    // Customer or admin updated payment report
+        'PAYMENT_VERIFIED_MANUAL',   // Admin manually verified M-Pesa receipt
+        'PAYMENT_REJECTED',          // Admin rejected payment claim
+        'CODE_CORRECTED',            // Admin corrected transaction code
+        'RESERVATION_EXTENDED',      // Inventory reservation extended
+        'SLA_BREACH_ALERTED',        // Admin alerted on 4h SLA breach
+        'PARTIAL_PAYMENT_VERIFIED'   // Partial payment credited to order
       ],
       index: true
     },

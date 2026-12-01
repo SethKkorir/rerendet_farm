@@ -55,10 +55,20 @@ router.get('/fulfilment-time', asyncHandler(async (req, res) => {
   res.json({ success: true, data: formatted });
 }));
 
-// 2. Customer Retention Aggregation
+// 2. Customer Retention Aggregation (Registered & Guest buyers)
 router.get('/customer-retention', asyncHandler(async (req, res) => {
   const customerStats = await Order.aggregate([
-    { $group: { _id: '$user', orderCount: { $sum: 1 } } }
+    {
+      $group: {
+        _id: {
+          $ifNull: [
+            '$user',
+            { $ifNull: ['$contact.phone', { $ifNull: ['$shippingAddress.phone', '$_id'] }] }
+          ]
+        },
+        orderCount: { $sum: 1 }
+      }
+    }
   ]);
 
   let returningCustomers = 0;
@@ -90,21 +100,21 @@ router.get('/mpesa-failure-reasons', asyncHandler(async (req, res) => {
   const thisWeekFailures = await PaymentTransaction.aggregate([
     {
       $match: {
-        status: 'failed',
+        status: { $in: ['failed', 'FAILED', 'CANCELLED'] },
         createdAt: { $gte: startOfThisWeek }
       }
     },
-    { $group: { _id: '$failureReason', count: { $sum: 1 } } }
+    { $group: { _id: { $ifNull: ['$resultDesc', '$failureReason'] }, count: { $sum: 1 } } }
   ]);
 
   const lastWeekFailures = await PaymentTransaction.aggregate([
     {
       $match: {
-        status: 'failed',
+        status: { $in: ['failed', 'FAILED', 'CANCELLED'] },
         createdAt: { $gte: startOfLastWeek, $lt: startOfThisWeek }
       }
     },
-    { $group: { _id: '$failureReason', count: { $sum: 1 } } }
+    { $group: { _id: { $ifNull: ['$resultDesc', '$failureReason'] }, count: { $sum: 1 } } }
   ]);
 
   const failureMap = {};

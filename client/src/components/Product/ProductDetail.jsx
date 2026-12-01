@@ -5,6 +5,7 @@ import { AppContext } from '../../context/AppContext';
 import { motion } from 'framer-motion';
 import { FaShoppingBag, FaArrowLeft, FaLeaf, FaShieldAlt, FaTruck } from 'react-icons/fa';
 import { isProductOutOfStock } from '../../utils/stockValidator';
+import { trackFunnelEvent } from '../../utils/funnelTracker';
 // import FlavorChart from './FlavorChart'; // hidden for now
 import './ProductDetail.css';
 
@@ -14,7 +15,7 @@ const ProductDetail = () => {
     const [product, setProduct] = useState(null);
     const [loading, setLoading] = useState(true);
     const [selectedSize, setSelectedSize] = useState('');
-    const [selectedGrind, setSelectedGrind] = useState('Whole Beans');
+    const [selectedGrind, setSelectedGrind] = useState('Beans');
     const [addingToCart, setAddingToCart] = useState(false);
     const [restockEmail, setRestockEmail] = useState(user?.email || '');
     const [submittingRestock, setSubmittingRestock] = useState(false);
@@ -29,6 +30,9 @@ const ProductDetail = () => {
                 const result = await res.json();
                 if (result.success) {
                     setProduct(result.data);
+                    if (result.data?._id) {
+                        trackFunnelEvent('product_viewed', { productId: result.data._id });
+                    }
                     if (result.data.sizes?.length > 0) {
                         setSelectedSize(result.data.sizes[0].size);
                     }
@@ -303,10 +307,59 @@ const ProductDetail = () => {
                                 className="add-cart-btn"
                                 onClick={handleAddToCart}
                                 disabled={addingToCart}
+                                style={{ minHeight: '48px' }}
                             >
                                 <FaShoppingBag /> {addingToCart ? 'Adding...' : 'Add to Cart'}
                             </button>
                         )}
+
+                        <div
+                            className="product-payment-methods-bar"
+                            aria-label="Accepted payment methods"
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.6rem',
+                                flexWrap: 'wrap',
+                                marginTop: '1rem',
+                                padding: '0.65rem 0.85rem',
+                                borderRadius: '10px',
+                                background: 'rgba(16, 185, 129, 0.07)',
+                                border: '1px solid rgba(16, 185, 129, 0.22)'
+                            }}
+                        >
+                            <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#065f46', letterSpacing: '0.03em' }}>
+                                PAY EASILY WITH:
+                            </span>
+                            <span style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                background: '#16a34a',
+                                color: '#ffffff',
+                                fontWeight: 800,
+                                fontSize: '0.74rem',
+                                padding: '3px 9px',
+                                borderRadius: '6px',
+                                letterSpacing: '0.03em'
+                            }}>
+                                M-PESA TILL / STK
+                            </span>
+                            <span style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                background: '#0f5132',
+                                color: '#FAF7F2',
+                                fontWeight: 700,
+                                fontSize: '0.74rem',
+                                padding: '3px 9px',
+                                borderRadius: '6px',
+                                letterSpacing: '0.03em'
+                            }}>
+                                M-PESA PAYBILL
+                            </span>
+                        </div>
 
                         <div className="product-features-mini">
                             {product.category === 'coffee-beans' ? (

@@ -191,7 +191,7 @@ function AccountDashboard() {
             {/* ── User Identity Pill Card ── */}
             <div className="portal-sidebar-user-card" onClick={() => setActiveTab('profile')}>
               <div className="portal-user-avatar">
-                {((activeUser?.firstName?.[0] || 'S') + (activeUser?.lastName?.[0] || 'K')).toUpperCase()}
+                {((activeUser?.firstName?.[0] || activeUser?.name?.[0] || activeUser?.email?.[0] || 'C') + (activeUser?.lastName?.[0] || '')).toUpperCase()}
               </div>
               <div className="portal-user-info">
                 <span className="portal-user-name">
@@ -276,7 +276,7 @@ function AccountDashboard() {
                 onClick={() => setIsSidebarOpen(prev => !prev)}
                 aria-label="Toggle Full Account Menu"
               >
-                <span>{((activeUser?.firstName?.[0] || 'S') + (activeUser?.lastName?.[0] || 'K')).toUpperCase()}</span>
+                <span>{((activeUser?.firstName?.[0] || activeUser?.name?.[0] || activeUser?.email?.[0] || 'C') + (activeUser?.lastName?.[0] || '')).toUpperCase()}</span>
                 {!activeUser?.twoFactorEnabled && <span className="portal-avatar-alert-dot" />}
               </button>
             </div>
@@ -298,7 +298,7 @@ function AccountDashboard() {
             {activeTab === 'addresses' && <AddressesTab />}
             {activeTab === 'wallet' && <WalletTab onNavigate={setActiveTab} />}
             {activeTab === 'tickets' && <TicketsTab />}
-            {activeTab === 'profile' && <ProfileTab onNavigate={setActiveTab} />}
+            {activeTab === 'profile' && <ProfileTab user={activeUser} onNavigate={setActiveTab} />}
             {activeTab === 'security' && <SecurityTab />}
           </main>
 

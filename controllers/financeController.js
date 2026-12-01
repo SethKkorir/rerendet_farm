@@ -172,8 +172,8 @@ export const getInvoiceById = asyncHandler(async (req, res) => {
         status: order.paymentStatus === 'paid' ? 'paid' : order.orderStatus === 'cancelled' ? 'cancelled' : 'pending',
         paymentMethod: order.paymentMethod || 'MPESA',
         paymentReference: order.transactionId || order.manualTransactionId || '',
-        notes: order.notes || 'Thank you for choosing Rerendet Specialty Coffee.',
-        paymentInstructions: 'M-Pesa Till: 5412345 | Bank: Equity Bank Kenya, Acc: Rerendet Coffee Farm',
+        notes: order.notes || '',
+        paymentInstructions: 'M-Pesa Paybill: 516600 | Account: 934558',
         signatureImage: defaultSig,
         signatoryName: defaultSigner,
         isVirtualFromOrder: true,
@@ -195,11 +195,13 @@ export const getInvoiceById = asyncHandler(async (req, res) => {
 export const createInvoice = asyncHandler(async (req, res) => {
   const {
     invoiceNumber,
+    issuer,
     client,
     items,
-    taxRate = 16,
+    taxRate = 0,
     shippingCost = 0,
     discount = 0,
+    currency = 'KES',
     issueDate,
     dueDate,
     paymentTerms = 'due_on_receipt',
@@ -210,7 +212,7 @@ export const createInvoice = asyncHandler(async (req, res) => {
     signatoryName
   } = req.body;
 
-  if (!client?.name) {
+  if (!client?.name || !String(client.name).trim()) {
     res.status(400);
     throw new Error('Client name is required');
   }
@@ -220,19 +222,33 @@ export const createInvoice = asyncHandler(async (req, res) => {
     throw new Error('At least one invoice line item is required');
   }
 
+  const isCustomIssuer = issuer?.mode === 'custom';
+  if (isCustomIssuer && !String(issuer?.name || '').trim()) {
+    res.status(400);
+    throw new Error('Business / Issuer name is required for custom invoices');
+  }
+
   // Calculate financials accurately
   const subtotal = items.reduce((acc, it) => acc + (Number(it.quantity) || 1) * (Number(it.unitPrice) || 0), 0);
-  const taxAmount = taxRate > 0 ? Math.round((subtotal * taxRate) / 100) : 0;
+  const parsedTaxRate = Math.max(0, Number(taxRate) || 0);
+  const taxAmount = parsedTaxRate > 0 ? Math.round((subtotal * parsedTaxRate) / 100) : 0;
   const total = Math.max(0, subtotal + taxAmount + Number(shippingCost || 0) - Number(discount || 0));
 
-  // Auto-generate invoice number if not provided
-  const generatedNumber =
-    invoiceNumber || `INV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  // Auto-generate invoice number if not provided, and prevent duplicate error crashes
+  let generatedNumber = String(invoiceNumber || '').trim() || `INV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const existing = await Invoice.findOne({ invoiceNumber: generatedNumber }).lean();
+  if (existing) {
+    res.status(409);
+    throw new Error(`Invoice number "${generatedNumber}" already exists. Please use a different number.`);
+  }
 
-  let finalSignature = signatureImage || '';
-  let finalSignatoryName = signatoryName || 'Authorized Farm Signatory';
+  let finalSignature = typeof signatureImage === 'string' ? signatureImage : '';
+  let finalSignatoryName = typeof signatoryName === 'string' && signatoryName.trim()
+    ? signatoryName.trim()
+    : (isCustomIssuer ? '' : 'Authorized Signatory');
 
-  if (!finalSignature) {
+  // Only auto-pull Rerendet settings signature when issuing as Rerendet (never leak into custom business invoices)
+  if (!isCustomIssuer && !finalSignature && signatureImage === undefined) {
     try {
       const Settings = (await import('../models/Settings.js')).default;
       const appSettings = await Settings.getSettings();
@@ -241,32 +257,57 @@ export const createInvoice = asyncHandler(async (req, res) => {
     } catch (e) { }
   }
 
+  const normalizedIssuer = isCustomIssuer
+    ? {
+        mode: 'custom',
+        name: String(issuer?.name || '').trim(),
+        tagline: String(issuer?.tagline || '').trim(),
+        email: String(issuer?.email || '').trim(),
+        phone: String(issuer?.phone || '').trim(),
+        address: String(issuer?.address || '').trim(),
+        kraPin: String(issuer?.kraPin || '').trim(),
+        logo: typeof issuer?.logo === 'string' ? issuer.logo : ''
+      }
+    : {
+        mode: 'rerendet',
+        name: String(issuer?.name || '').trim(),
+        tagline: String(issuer?.tagline || '').trim(),
+        email: String(issuer?.email || '').trim(),
+        phone: String(issuer?.phone || '').trim(),
+        address: String(issuer?.address || '').trim(),
+        kraPin: String(issuer?.kraPin || '').trim(),
+        logo: typeof issuer?.logo === 'string' ? issuer.logo : ''
+      };
+
   const invoice = new Invoice({
     invoiceNumber: generatedNumber,
+    issuer: normalizedIssuer,
     client,
     items: items.map((it) => ({
-      name: it.name,
-      description: it.description || '',
-      quantity: Number(it.quantity) || 1,
-      unitPrice: Number(it.unitPrice) || 0,
-      total: (Number(it.quantity) || 1) * (Number(it.unitPrice) || 0)
+      name: String(it.name || '').trim(),
+      description: String(it.description || '').trim(),
+      quantity: Math.max(1, Number(it.quantity) || 1),
+      unitPrice: Math.max(0, Number(it.unitPrice) || 0),
+      total: (Math.max(1, Number(it.quantity) || 1)) * (Math.max(0, Number(it.unitPrice) || 0))
     })),
     subtotal,
-    taxRate: Number(taxRate) || 0,
+    taxRate: parsedTaxRate,
     taxAmount,
-    shippingCost: Number(shippingCost) || 0,
-    discount: Number(discount) || 0,
+    shippingCost: Math.max(0, Number(shippingCost) || 0),
+    discount: Math.max(0, Number(discount) || 0),
     total,
-    currency: 'KES',
+    currency: String(currency || 'KES').trim().toUpperCase(),
     issueDate: issueDate || new Date(),
-    dueDate: dueDate || new Date(Date.now() + 14 * 24 * 60 * 60 * 1000), // Default 14 days
+    dueDate: dueDate || new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
     paymentTerms,
     status: 'pending',
     paymentMethod,
     signatureImage: finalSignature,
     signatoryName: finalSignatoryName,
-    notes: notes || 'Thank you for choosing Rerendet Single-Origin Harvest Coffee & Farm Produce.',
-    paymentInstructions: paymentInstructions || 'M-Pesa Till: 5412345 | Bank: Equity Bank Kenya, Acc: Rerendet Coffee Farm',
+    notes: typeof notes === 'string' ? notes.trim() : '',
+    paymentInstructions: typeof paymentInstructions === 'string'
+      ? paymentInstructions.trim()
+      : (isCustomIssuer ? '' : 'M-Pesa Paybill: 516600 | Account: 934558'),
     createdBy: req.user._id
   });
 
@@ -275,7 +316,7 @@ export const createInvoice = asyncHandler(async (req, res) => {
   await logActivity(
     req,
     'INVOICE_CREATE',
-    `Created invoice ${created.invoiceNumber} for ${client.name} (KES ${total.toLocaleString()})`,
+    `Created invoice ${created.invoiceNumber} (${isCustomIssuer ? normalizedIssuer.name : 'Rerendet'}) for ${client.name} (${created.currency} ${total.toLocaleString()})`,
     created._id.toString(),
     { actionCategory: 'business_event' }
   );
@@ -343,32 +384,214 @@ export const deleteInvoice = asyncHandler(async (req, res) => {
 // @desc    Get financial transactions ledger
 // @route   GET /api/admin/transactions
 export const getTransactions = asyncHandler(async (req, res) => {
-  const { search, provider, status, page = 1, limit = 25 } = req.query;
-  const skip = (parseInt(page, 10) - 1) * parseInt(limit, 10);
+  const { search, provider, status, startDate, endDate, page = 1, limit = 50 } = req.query;
+  const pageNum = Math.max(1, parseInt(page, 10) || 1);
+  const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
+  const skip = (pageNum - 1) * limitNum;
+
+  // Auto-sync any verified payments / order confirmations that do not have a PaymentTransaction record
+  try {
+    const paidOrders = await Order.find({
+      $or: [
+        { paymentConfirmations: { $exists: true, $not: { $size: 0 } } },
+        { 'paymentConfirmation.mpesaCode': { $exists: true, $ne: '' } },
+        { manualTransactionId: { $exists: true, $ne: '' } }
+      ]
+    }).select('_id orderNumber total totalPaid paymentConfirmations paymentConfirmation manualTransactionId transactionId contact shippingAddress createdAt paymentMethod').lean();
+
+    for (const ord of paidOrders) {
+      const confirmations = ord.paymentConfirmations && ord.paymentConfirmations.length > 0
+        ? ord.paymentConfirmations
+        : [{
+            mpesaCode: ord.paymentConfirmation?.mpesaCode || ord.manualTransactionId || ord.transactionId,
+            amountReceived: ord.totalPaid || ord.total || 0,
+            confirmedAt: ord.createdAt
+          }];
+
+      for (const conf of confirmations) {
+        if (!conf || !conf.mpesaCode) continue;
+        const cleanReceipt = String(conf.mpesaCode).trim().toUpperCase();
+        if (!cleanReceipt) continue;
+
+        const exists = await PaymentTransaction.findOne({
+          $or: [
+            { transactionId: cleanReceipt },
+            { mpesaReceiptNumber: cleanReceipt }
+          ]
+        });
+
+        if (!exists) {
+          await PaymentTransaction.create({
+            order: ord._id,
+            orderId: ord._id,
+            provider: (ord.paymentMethod || 'MPESA').toUpperCase() === 'CARD' ? 'STRIPE' : 'MPESA',
+            transactionId: cleanReceipt,
+            mpesaReceiptNumber: cleanReceipt,
+            phoneNumber: ord.contact?.phone || ord.shippingAddress?.phone || null,
+            phone: ord.contact?.phone || ord.shippingAddress?.phone || null,
+            amount: Number(conf.amountReceived) || Number(ord.total) || 0,
+            currency: 'KES',
+            status: 'SUCCESS',
+            reconciliationState: 'NONE',
+            metadata: {
+              source: 'order_sync',
+              orderNumber: ord.orderNumber,
+              receiptNumber: conf.receiptNumber || null
+            },
+            processedAt: conf.confirmedAt || ord.createdAt,
+            createdAt: conf.confirmedAt || ord.createdAt
+          });
+        }
+      }
+    }
+  } catch (syncErr) {
+    console.warn('⚠️ PaymentTransaction background sync note:', syncErr.message);
+  }
 
   const query = {};
+
   if (provider && provider !== 'all') {
     query.provider = provider.toUpperCase();
   }
+
   if (status && status !== 'all') {
-    query.status = status.toUpperCase();
-  }
-  if (search) {
-    query.$or = [
-      { transactionId: { $regex: search, $options: 'i' } },
-      { idempotencyKey: { $regex: search, $options: 'i' } }
-    ];
+    const upper = status.toUpperCase();
+    if (upper === 'REFUNDED') {
+      query.$or = [
+        { transactionId: { $regex: '^REFUND-', $options: 'i' } },
+        { 'metadata.type': 'refund' },
+        { 'rawResponse.refunded': true }
+      ];
+    } else {
+      query.status = upper;
+    }
   }
 
-  const [transactions, totalCount] = await Promise.all([
+  // Date Range Filtering (Full day bounds)
+  if (startDate || endDate) {
+    query.createdAt = {};
+    if (startDate) {
+      const sd = new Date(startDate);
+      if (!isNaN(sd.getTime())) {
+        sd.setHours(0, 0, 0, 0);
+        query.createdAt.$gte = sd;
+      }
+    }
+    if (endDate) {
+      const ed = new Date(endDate);
+      if (!isNaN(ed.getTime())) {
+        ed.setHours(23, 59, 59, 999);
+        query.createdAt.$lte = ed;
+      }
+    }
+    if (Object.keys(query.createdAt).length === 0) delete query.createdAt;
+  }
+
+  // Comprehensive Search across Transaction ID, Receipt, Phone, and Order
+  if (search && search.trim()) {
+    const trimmed = search.trim();
+    const searchRegex = { $regex: trimmed, $options: 'i' };
+    const searchConditions = [
+      { transactionId: searchRegex },
+      { idempotencyKey: searchRegex },
+      { mpesaReceiptNumber: searchRegex },
+      { mpesaReceipt: searchRegex },
+      { phoneNumber: searchRegex },
+      { phone: searchRegex }
+    ];
+
+    // Find any matching orders by orderNumber, phone, or customer name
+    try {
+      const matchingOrders = await Order.find({
+        $or: [
+          { orderNumber: searchRegex },
+          { 'contact.name': searchRegex },
+          { 'contact.phone': searchRegex },
+          { 'shippingAddress.phone': searchRegex },
+          { 'shippingAddress.firstName': searchRegex }
+        ]
+      }).select('_id').lean();
+
+      if (matchingOrders.length > 0) {
+        searchConditions.push({ order: { $in: matchingOrders.map(o => o._id) } });
+      }
+    } catch (_) { }
+
+    if (query.$or) {
+      query.$and = [{ $or: query.$or }, { $or: searchConditions }];
+      delete query.$or;
+    } else {
+      query.$or = searchConditions;
+    }
+  }
+
+  const [transactionsRaw, totalCount] = await Promise.all([
     PaymentTransaction.find(query)
-      .populate('order', 'orderNumber total shippingAddress paymentMethod')
+      .populate('order', 'orderNumber total contact shippingAddress paymentMethod paymentStatus fulfillmentStatus receipt createdAt')
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(parseInt(limit, 10))
+      .limit(limitNum)
       .lean(),
     PaymentTransaction.countDocuments(query)
   ]);
+
+  // Transform and enrich each row with clear flow states and reconciliation checks
+  const transactions = transactionsRaw.map(tx => {
+    const isRefund = tx.transactionId?.startsWith('REFUND-') ||
+      tx.metadata?.type === 'refund' ||
+      tx.rawResponse?.refunded === true;
+
+    const ord = tx.order || {};
+    const ordTotal = Number(ord.total) || 0;
+    const isMatched = Boolean(ord.orderNumber);
+
+    // Compute status flow
+    let displayStatus = 'PENDING';
+    if (isRefund) {
+      displayStatus = 'REFUNDED';
+    } else if (tx.status === 'SUCCESS') {
+      displayStatus = isMatched ? 'MATCHED' : 'VERIFIED';
+    } else if (tx.status === 'FAILED' || tx.status === 'CANCELLED') {
+      displayStatus = 'FAILED';
+    } else if (tx.status === 'RECONCILIATION_REQUIRED' || tx.reconciliationState === 'REVIEW') {
+      displayStatus = 'UNMATCHED';
+    }
+
+    // Reconciliation state: Matched / Unmatched / Needs review
+    let reconciliation = 'UNMATCHED';
+    let reconciliationReason = '';
+
+    if (isRefund) {
+      reconciliation = 'MATCHED';
+    } else if (isMatched) {
+      if (tx.status === 'SUCCESS' && Math.abs(tx.amount - ordTotal) > 0.01 && ordTotal > 0) {
+        reconciliation = 'REVIEW';
+        reconciliationReason = `Amount paid (KES ${tx.amount.toLocaleString()}) differs from order total (KES ${ordTotal.toLocaleString()})`;
+      } else if (tx.reconciliationState && !['NONE', 'SETTLED'].includes(tx.reconciliationState)) {
+        reconciliation = 'REVIEW';
+        reconciliationReason = tx.reconciliationNote || 'Reconciliation flag set on transaction';
+      } else {
+        reconciliation = 'MATCHED';
+      }
+    } else if (tx.status === 'SUCCESS') {
+      reconciliation = 'UNMATCHED';
+      reconciliationReason = 'Payment verified but no order linked';
+    }
+
+    return {
+      ...tx,
+      orderNumber: ord.orderNumber || tx.metadata?.orderNumber || null,
+      orderId: ord._id || null,
+      orderTotal: ordTotal,
+      payerPhone: tx.phoneNumber || tx.phone || ord.contact?.phone || ord.shippingAddress?.phone || '—',
+      receiptCode: tx.mpesaReceiptNumber || tx.transactionId || '—',
+      type: isRefund ? 'refund' : 'payment',
+      displayStatus,
+      reconciliation,
+      reconciliationReason,
+      hasReceipt: Boolean(ord.receipt?.receiptNumber || (tx.status === 'SUCCESS' && isMatched))
+    };
+  });
 
   // Aggregate metrics
   const totalVolume = await PaymentTransaction.aggregate([
@@ -392,8 +615,9 @@ export const getTransactions = asyncHandler(async (req, res) => {
       transactions,
       pagination: {
         total: totalCount,
-        page: parseInt(page, 10),
-        pages: Math.ceil(totalCount / parseInt(limit, 10))
+        page: pageNum,
+        limit: limitNum,
+        pages: Math.ceil(totalCount / limitNum)
       },
       metrics: {
         totalProcessed: totalVolume[0]?.total || 0,
@@ -469,20 +693,46 @@ export const settlePaymentIssue = asyncHandler(async (req, res) => {
   const finalReceipt = (receiptCode || tx?.transactionId || `MANUAL-${Date.now().toString().slice(-6)}`).toUpperCase().trim();
   const settleAmount = Number(amount) || (order ? order.total : tx ? tx.amount : 0);
 
+  // Rule: Check for duplicate M-Pesa receipt code across different orders
+  if (receiptCode) {
+    const existingDuplicate = await PaymentTransaction.findOne({
+      $or: [
+        { transactionId: finalReceipt },
+        { mpesaReceiptNumber: finalReceipt }
+      ],
+      status: 'SUCCESS',
+      ...(order ? { order: { $ne: order._id } } : {})
+    });
+    if (existingDuplicate) {
+      res.status(409);
+      throw new Error(`Duplicate M-Pesa code: Receipt ${finalReceipt} has already been recorded on another transaction.`);
+    }
+  }
+
+  // Rule: Compare amount paid to order total. If they differ, flag as needs review
+  const amountMismatch = order && Number(order.total) > 0 && Math.abs(settleAmount - Number(order.total)) > 0.01;
+
   // Update or create PaymentTransaction
   if (!tx && order) {
     tx = await PaymentTransaction.findOne({ transactionId: finalReceipt, provider });
     if (!tx) {
       tx = new PaymentTransaction({
         order: order._id,
+        orderId: order._id,
         provider: provider.toUpperCase(),
         transactionId: finalReceipt,
+        mpesaReceiptNumber: finalReceipt,
+        phoneNumber: order.contact?.phone || order.shippingAddress?.phone || null,
         amount: settleAmount,
         currency: 'KES',
-        status: 'SUCCESS',
+        status: amountMismatch ? 'RECONCILIATION_REQUIRED' : 'SUCCESS',
+        reconciliationState: amountMismatch ? 'AMOUNT_MISMATCH' : 'NONE',
+        reconciliationNote: amountMismatch
+          ? `Settled amount KES ${settleAmount} does not match order total KES ${order.total}`
+          : null,
         metadata: {
           settledManually: true,
-          settledBy: req.user?.name || 'Admin',
+          settledBy: req.user?.name || req.user?.email || 'Admin',
           settledAt: new Date(),
           auditNote: note || 'Payment manually settled by admin'
         },
@@ -492,14 +742,18 @@ export const settlePaymentIssue = asyncHandler(async (req, res) => {
   }
 
   if (tx) {
-    tx.status = 'SUCCESS';
+    tx.status = amountMismatch ? 'RECONCILIATION_REQUIRED' : 'SUCCESS';
+    tx.reconciliationState = amountMismatch ? 'AMOUNT_MISMATCH' : 'NONE';
+    if (amountMismatch) {
+      tx.reconciliationNote = `Settled amount KES ${settleAmount} does not match order total KES ${order?.total}`;
+    }
     tx.amount = settleAmount;
     tx.transactionId = finalReceipt;
     tx.processedAt = new Date();
     tx.metadata = {
       ...(tx.metadata || {}),
       settledManually: true,
-      settledBy: req.user?.name || 'Admin',
+      settledBy: req.user?.name || req.user?.email || 'Admin',
       settledAt: new Date(),
       auditNote: note || 'Payment manually settled by admin'
     };
@@ -511,7 +765,7 @@ export const settlePaymentIssue = asyncHandler(async (req, res) => {
 
   // Update Order if associated
   if (order) {
-    order.paymentStatus = 'paid';
+    order.paymentStatus = amountMismatch ? 'partially_paid' : 'paid';
     order.transactionId = finalReceipt;
     order.paidAt = new Date();
     if (order.orderStatus === 'pending' || order.orderStatus === 'cancelled') {
@@ -628,6 +882,118 @@ export const getUnsettledPayments = asyncHandler(async (req, res) => {
       pendingTransactions,
       failedTransactions,
       totalUnsettledCount: pendingOrders.length + pendingTransactions.length
+    }
+  });
+});
+
+// @desc    Order payments ledger: every order with its payment state (paid, partial, pending, expired, refunded).
+//          Orders are never removed from this view; unpaid/expired ones stay listed for the full history.
+// @route   GET /api/admin/ledger
+export const getOrderPaymentsLedger = asyncHandler(async (req, res) => {
+  const { search, state = 'all', page = 1, limit = 20, startDate, endDate } = req.query;
+  const pageNum = Math.max(1, parseInt(page, 10) || 1);
+  const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+
+  const query = {};
+  switch (state) {
+    case 'paid':
+      query.paymentStatus = 'paid';
+      break;
+    case 'partial':
+      query.paymentStatus = 'partially_paid';
+      break;
+    case 'pending':
+      query.paymentStatus = { $in: ['pending', 'payment_reported'] };
+      query.orderStatus = { $ne: 'cancelled' };
+      break;
+    case 'expired':
+      query.$or = [{ paymentStatus: { $in: ['expired', 'failed'] } }, { orderStatus: 'cancelled', paymentStatus: { $nin: ['refunded', 'paid'] } }];
+      break;
+    case 'refunded':
+      query.paymentStatus = 'refunded';
+      break;
+    default:
+      break;
+  }
+
+  if (startDate || endDate) {
+    query.createdAt = {};
+    if (startDate) {
+      const d = new Date(startDate);
+      if (!isNaN(d)) { d.setHours(0, 0, 0, 0); query.createdAt.$gte = d; }
+    }
+    if (endDate) {
+      const d = new Date(endDate);
+      if (!isNaN(d)) { d.setHours(23, 59, 59, 999); query.createdAt.$lte = d; }
+    }
+    if (!Object.keys(query.createdAt).length) delete query.createdAt;
+  }
+
+  if (search && String(search).trim()) {
+    const rx = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const searchOr = [
+      { orderNumber: rx },
+      { 'contact.name': rx },
+      { 'contact.phone': rx },
+      { 'shippingAddress.phone': rx },
+      { 'shippingAddress.firstName': rx },
+      { 'paymentConfirmations.mpesaCode': rx },
+      { 'paymentConfirmation.mpesaCode': rx },
+      { 'receipt.receiptNumber': rx }
+    ];
+    query.$and = [...(query.$and || []), { $or: searchOr }];
+  }
+
+  const [orders, total, collected] = await Promise.all([
+    Order.find(query)
+      .select('orderNumber createdAt total totalPaid outstandingBalance paymentMethod paymentStatus orderStatus contact shippingAddress paymentConfirmations paymentConfirmation receipt')
+      .sort({ createdAt: -1 })
+      .skip((pageNum - 1) * limitNum)
+      .limit(limitNum)
+      .lean(),
+    Order.countDocuments(query),
+    Order.aggregate([
+      { $match: { paymentStatus: { $in: ['paid', 'partially_paid'] } } },
+      { $group: { _id: '$paymentStatus', amount: { $sum: { $ifNull: ['$totalPaid', '$total'] } }, count: { $sum: 1 } } }
+    ])
+  ]);
+
+  const rows = orders.map((o) => {
+    const codes = [
+      ...(o.paymentConfirmations || []).map((c) => c.mpesaCode),
+      o.paymentConfirmation?.mpesaCode
+    ].filter(Boolean);
+    const paid = Number(o.totalPaid) || (o.paymentStatus === 'paid' ? Number(o.total) : 0);
+    return {
+      _id: o._id,
+      orderNumber: o.orderNumber,
+      createdAt: o.createdAt,
+      customerName: o.contact?.name || [o.shippingAddress?.firstName, o.shippingAddress?.lastName].filter(Boolean).join(' ') || 'Guest',
+      phone: o.contact?.phone || o.shippingAddress?.phone || '',
+      method: o.paymentMethod,
+      total: Number(o.total) || 0,
+      paid,
+      balance: Math.max(0, (Number(o.total) || 0) - paid),
+      paymentStatus: o.paymentStatus,
+      orderStatus: o.orderStatus,
+      mpesaCodes: [...new Set(codes)],
+      receiptNumber: o.receipt?.receiptNumber || '',
+      canDownloadReceipt: paid > 0 || Boolean(o.receipt?.receiptNumber)
+    };
+  });
+
+  const sum = (s) => collected.find((c) => c._id === s) || { amount: 0, count: 0 };
+  res.json({
+    success: true,
+    data: {
+      rows,
+      pagination: { total, page: pageNum, pages: Math.ceil(total / limitNum) },
+      metrics: {
+        collected: sum('paid').amount + sum('partially_paid').amount,
+        paidCount: sum('paid').count,
+        partialCount: sum('partially_paid').count,
+        partialOutstanding: 0
+      }
     }
   });
 });

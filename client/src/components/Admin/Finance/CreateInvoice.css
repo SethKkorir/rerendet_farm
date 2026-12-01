@@ -952,3 +952,164 @@
     border: none;
   }
 }
+
+/* ── Issuer Mode Switcher (Rerendet vs Custom Business) ── */
+.ci-issuer-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.65rem;
+  margin-top: 0.25rem;
+}
+
+.ci-issuer-opt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.72rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid var(--border-main, rgba(255, 255, 255, 0.14));
+  background: var(--bg-deep, rgba(0, 0, 0, 0.12));
+  color: var(--text-muted);
+  font-size: 0.84rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.ci-issuer-opt:hover {
+  color: var(--text-main);
+  border-color: var(--color-primary);
+}
+
+.ci-issuer-opt.active {
+  background: rgba(212, 163, 89, 0.14);
+  border-color: var(--color-primary);
+  color: var(--text-main);
+  box-shadow: 0 0 0 1px var(--color-primary);
+}
+
+.ci-input-sub {
+  margin-top: 0.35rem;
+  font-size: 0.78rem !important;
+  opacity: 0.85;
+}
+
+.ci-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.6rem 0.8rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-main);
+  background: var(--bg-input, var(--bg-surface));
+  color: var(--text-main);
+  font-size: 0.84rem;
+  font-family: inherit;
+  resize: vertical;
+  outline: none;
+}
+
+.ci-field textarea:focus {
+  border-color: var(--color-primary);
+}
+
+/* Signature block inside the invoice sheet */
+.ci-preview-sig {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 22px 28px 10px;
+}
+
+.ci-preview-sig img {
+  max-height: 54px;
+  max-width: 170px;
+  object-fit: contain;
+  mix-blend-mode: multiply;
+  display: block;
+}
+
+.ci-preview-sig span {
+  font-size: 12px;
+  font-weight: 600;
+  color: #57534e;
+  border-top: 1px solid #d6d3d1;
+  padding-top: 6px;
+  min-width: 170px;
+  text-align: right;
+  letter-spacing: 0.01em;
+}
+
+@media (max-width: 580px) {
+  .ci-preview-sig {
+    padding: 18px 16px 8px;
+  }
+}
+
+/* ── Create Invoice Mobile Anti-Collision Polish ── */
+@media (max-width: 768px) {
+  .ci-topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+  }
+
+  .ci-topbar-left,
+  .ci-topbar-actions {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .ci-topbar-actions .ci-btn-secondary,
+  .ci-topbar-actions .ci-btn-primary {
+    flex: 1 1 130px;
+    justify-content: center;
+  }
+
+  .ci-card {
+    padding: 1rem;
+  }
+
+  .ci-card-header-between {
+    flex-wrap: wrap;
+    gap: 0.65rem;
+  }
+
+  .ci-it-head {
+    display: none !important;
+  }
+
+  .ci-it-row {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.6rem !important;
+    padding: 0.85rem !important;
+    border: 1px solid var(--border-glass);
+    border-radius: 10px;
+    margin-bottom: 0.65rem;
+  }
+
+  .ci-it-desc-col {
+    grid-column: 1 / -1;
+  }
+
+  .ci-it-total-col {
+    display: flex;
+    align-items: center;
+    font-weight: 700;
+  }
+
+  .ci-it-del-col {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+  }
+}
+
+@media (max-width: 480px) {
+  .ci-issuer-switch {
+    grid-template-columns: 1fr;
+  }
+}

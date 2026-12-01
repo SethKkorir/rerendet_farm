@@ -7,11 +7,11 @@ import { getWhatsAppLink } from '../../utils/whatsappHelper';
 import './WhatsAppSupport.css';
 
 const WhatsAppSupport = () => {
-    const { publicSettings } = useContext(AppContext);
+    const { publicSettings, isCartOpen } = useContext(AppContext);
     const location = useLocation();
 
-    // Do not render on admin dashboard pages
-    if (location.pathname.startsWith('/admin')) {
+    // Do not render on admin dashboard pages, checkout, cart pages, or when cart drawer is open
+    if (isCartOpen || location.pathname.startsWith('/admin') || location.pathname.includes('/checkout') || location.pathname.includes('/cart')) {
         return null;
     }
 
@@ -23,9 +23,9 @@ const WhatsAppSupport = () => {
     const handleClick = () => {
         let message = publicSettings?.whatsappSupport?.message || 'Hi Rerendet Coffee! I am browsing your online store and have a question.';
         if (location.pathname.includes('/product/')) {
-          message = 'Hi Rerendet Coffee! I am interested in your specialty coffee and would like to ask a quick question.';
+            message = 'Hi Rerendet Coffee! I am interested in your specialty coffee and would like to ask a quick question.';
         } else if (location.pathname.includes('/cart') || location.pathname.includes('/checkout')) {
-          message = 'Hi Rerendet Coffee! I need assistance with my coffee order checkout.';
+            message = 'Hi Rerendet Coffee! I need assistance with my coffee order checkout.';
         }
 
         const whatsappUrl = getWhatsAppLink(publicSettings, message);

@@ -1,6 +1,6 @@
 // components/Payment/MobileMoneyPayment.js
 import React, { useState, useEffect } from 'react';
-import { usePayment } from '../../context/Paymentcontext';
+import { usePayment } from '../../context/PaymentContext';
 import { FaMobileAlt, FaCheckCircle, FaTimesCircle, FaSpinner } from 'react-icons/fa';
 
 const MobileMoneyPayment = ({ 
@@ -21,6 +21,7 @@ const MobileMoneyPayment = ({
   const [phoneNumber, setPhoneNumber] = useState('');
   const [isChecking, setIsChecking] = useState(false);
   const [countdown, setCountdown] = useState(0);
+  const [statusMessage, setStatusMessage] = useState('');
 
   // Prefill phone number from user profile if available
   useEffect(() => {
@@ -49,36 +50,42 @@ const MobileMoneyPayment = ({
     }
 
     try {
+      let response;
+      setStatusMessage('');
       if (paymentMethod === 'mpesa') {
-        await initiateMpesaPayment(order._id, phoneNumber);
+        response = await initiateMpesaPayment(order._id, phoneNumber);
       } else if (paymentMethod === 'airtel_money') {
-        await initiateAirtelPayment(order._id, phoneNumber);
+        response = await initiateAirtelPayment(order._id, phoneNumber);
       }
       
       // Start checking payment status
       setCountdown(30); // 30 seconds countdown
-      startStatusChecking();
+      startStatusChecking(response?.data?.paymentId);
     } catch (error) {
       onPaymentError(error.message);
     }
   };
 
-  const startStatusChecking = async () => {
-    if (!paymentStatus?.paymentId) return;
+  const startStatusChecking = async (paymentId) => {
+    if (!paymentId) return;
 
     setIsChecking(true);
     const interval = setInterval(async () => {
       try {
-        const status = await checkPaymentStatus(paymentStatus.paymentId, paymentMethod);
+        const status = await checkPaymentStatus(paymentId, paymentMethod);
         
-        if (status === 'completed') {
+        if (status.status === 'SUCCESS') {
           clearInterval(interval);
           setIsChecking(false);
           onPaymentSuccess(status);
-        } else if (status === 'failed') {
+        } else if (status.status === 'FAILED' || status.status === 'CANCELLED') {
           clearInterval(interval);
           setIsChecking(false);
           onPaymentError('Payment failed. Please try again.');
+        } else if (status.status === 'RECONCILIATION_REQUIRED') {
+          clearInterval(interval);
+          setIsChecking(false);
+          setStatusMessage('Payment is being verified. Do not retry until its status is confirmed.');
         }
       } catch (error) {
         console.error('Error checking payment status:', error);
@@ -89,9 +96,7 @@ const MobileMoneyPayment = ({
     setTimeout(() => {
       clearInterval(interval);
       setIsChecking(false);
-      if (paymentStatus?.status !== 'completed') {
-        onPaymentError('Payment timeout. Please check your phone and try again.');
-      }
+      setStatusMessage('Payment is still unresolved. Check your order status before attempting another payment.');
     }, 300000);
   };
 
@@ -125,13 +130,21 @@ const MobileMoneyPayment = ({
 
   const instructions = getPaymentInstructions();
 
-  if (paymentStatus?.status === 'initiated') {
+  if ([
+    'initiated',
+    'INITIATING',
+    'PENDING',
+    'PROCESSING',
+    'UNKNOWN',
+    'RECONCILIATION_REQUIRED'
+  ].includes(paymentStatus?.status)) {
     return (
       <div className="payment-pending">
         <div className="payment-status">
           <FaSpinner className="spinner" />
           <h3>Payment Initiated</h3>
           <p>Check your phone to complete the payment...</p>
+          {statusMessage && <p role="status">{statusMessage}</p>}
           
           <div className="countdown">
             Checking status in: {countdown}s

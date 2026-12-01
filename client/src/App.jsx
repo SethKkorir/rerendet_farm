@@ -1,6 +1,6 @@
 // App.js
 import React, { useEffect, useContext, lazy, Suspense } from 'react';
-import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { AppContext } from './context/AppContext';
 import Navbar from './components/Navbar/Navbar';
 import Footer from './components/Footer/Footer';
@@ -29,6 +29,7 @@ const AdminLayout = lazy(() => import('./components/Admin/AdminLayout'));
 const AdminRoute = lazy(() => import('./components/Admin/AdminRoute'));
 import CustomerRoute from './components/ProtectedRoute/CustomerRoute';
 const Checkout = lazy(() => import('./components/Checkout/Checkout'));
+const CartPage = lazy(() => import('./pages/CartPage'));
 const OrderConfirmation = lazy(() => import('./components/OrderConfirmation/OrderConfirmation'));
 const OrderTracking = lazy(() => import('./components/OrderTracking/OrderTracking'));
 const Orders = lazy(() => import('./pages/Orders'));
@@ -71,6 +72,12 @@ import BrandLoader from './components/UI/BrandLoader';
 import MaintenanceMode from './components/UI/MaintenanceMode';
 
 const PageLoader = () => <BrandLoader fullScreen />;
+
+const OrderConfirmationRedirect = () => {
+  const { id } = useParams();
+  const location = useLocation();
+  return <Navigate to={`/track-order/${id}${location.search}`} state={location.state} replace />;
+};
 
 function App() {
   const location = useLocation();
@@ -169,8 +176,13 @@ function App() {
     return <MaintenanceMode publicSettings={publicSettings} />;
   }
 
+  // Wait for initial public settings on cold visit so Hero/About/Contact/Logo never flash dummy defaults
+  if (settingsLoading && !publicSettings && !isAdminRoute && !isEmergencyRoute) {
+    return <PageLoader />;
+  }
+
   return (
-    <div className="App">
+    <div className="App" style={{ position: 'relative' }}>
       <Suspense fallback={<PageLoader />}>
         <Notification />
         <SessionLock />
@@ -183,7 +195,7 @@ function App() {
           <Route path="/emergency/super-gate" element={<EmergencySuperGate />} />
           <Route path="/" element={
             <>
-              <main>
+              <main style={{ position: 'relative' }}>
                 <Hero />
                 <CoffeeShop />
                 <Features />
@@ -196,12 +208,13 @@ function App() {
           } />
 
           <Route path="/product/:slug" element={<ProductDetail />} />
+          <Route path="/cart" element={<CartPage />} />
           <Route path="/checkout" element={<Checkout />} />
           <Route path="/login" element={<Auth defaultView="login" />} />
           <Route path="/signup" element={<Auth defaultView="signup" />} />
           <Route path="/reset-password" element={<Auth defaultView="reset-password" />} />
           <Route path="/auth" element={<Auth defaultView="login" />} />
-          <Route path="/order-confirmation/:id" element={<OrderConfirmation />} />
+          <Route path="/order-confirmation/:id" element={<OrderConfirmationRedirect />} />
           <Route path="/order-receipt/:id" element={<OrderReceipt />} />
           <Route path="/orders" element={<Navigate to="/account?tab=orders" replace />} />
           <Route path="/profile" element={<CustomerRoute><AccountDashboard /></CustomerRoute>} />

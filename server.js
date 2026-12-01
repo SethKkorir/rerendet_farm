@@ -41,6 +41,8 @@ import blogRoutes from './routes/blogRoutes.js';
 import subscriberRoutes from './routes/subscriberRoutes.js';
 import marketingRoutes from './routes/marketingRoutes.js';
 import cartRoutes from './routes/cartRoutes.js';
+import checkoutRoutes from './routes/checkoutRoutes.js';
+import eventRoutes from './routes/eventRoutes.js';
 import dashboardRoutes from './routes/dashboardRoutes.js';
 import subscriptionRoutes from './routes/subscriptionRoutes.js';
 import addressRoutes from './routes/addressRoutes.js';
@@ -337,6 +339,7 @@ app.use(maintenanceMode); // Must be before routes
 app.use('/api/auth', authRoutes);
 app.use('/api/products', productRoutes);
 app.use('/api/orders', orderRoutes);
+app.use('/orders', orderRoutes);
 app.use('/api/payments', paymentRoutes);
 import customerRoutes from './routes/customerRoutes.js';
 app.use('/api/customer', customerRoutes);
@@ -367,6 +370,10 @@ app.use('/api/contact', contactRoutes);
 app.use('/api/subscribers', subscriberRoutes);
 app.use('/api/marketing', marketingRoutes);
 app.use('/api/cart', cartRoutes);
+app.use('/api/checkout', checkoutRoutes);
+app.use('/checkout', checkoutRoutes);
+app.use('/api/events', eventRoutes);
+app.use('/events', eventRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/subscriptions', subscriptionRoutes);
 app.use('/api/addresses', addressRoutes);
@@ -556,6 +563,25 @@ if (process.env.NODE_ENV !== 'test' && !process.env.VERCEL) {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 Server running on http://0.0.0.0:${PORT}`);
+
+    // Start STK reconcile worker + startup sweep + 1-minute sweeper
+    import('./workers/stkReconcileWorker.js')
+      .then(({ startStkReconcileWorker }) => {
+        startStkReconcileWorker({ runOnStart: true });
+        console.log('⏱️  STK reconcile worker & 1-minute sweeper active');
+      })
+      .catch(err => console.warn('⚠️ Could not start STK reconcile worker:', err.message));
+
+    // Start BullMQ email worker if Redis is available
+    import('./workers/emailWorker.js')
+      .then(({ startEmailWorker }) => {
+        try {
+          startEmailWorker();
+        } catch (workerErr) {
+          console.warn('⚠️ Could not start email worker:', workerErr.message);
+        }
+      })
+      .catch(err => console.warn('⚠️ Could not load email worker:', err.message));
 
     // Start background Paybill order expiry scheduler (runs every 30 minutes)
     import('node-cron').then(({ default: cron }) => {

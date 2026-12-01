@@ -65,7 +65,7 @@ export const PaymentProvider = ({ children }) => {
   const checkPaymentStatus = async (paymentId, paymentType) => {
     try {
       const endpoint = paymentType === 'mpesa'
-        ? `/payments/mpesa/status/${paymentId}`
+        ? `/payments/${paymentId}/status`
         : `/payments/airtel/status/${paymentId}`;
       const { data } = await API.get(endpoint);
       setPaymentStatus(prev => ({ ...prev, status: data.data.status, data: data.data }));

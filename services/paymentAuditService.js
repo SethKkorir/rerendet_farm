@@ -1,4 +1,5 @@
 // services/paymentAuditService.js
+import mongoose from 'mongoose';
 import PaymentAuditLog from '../models/PaymentAuditLog.js';
 
 /**
@@ -29,6 +30,9 @@ import PaymentAuditLog from '../models/PaymentAuditLog.js';
  * @param {Object}  [payload.metadata]
  */
 export const logPaymentEvent = (payload) => {
+  if (mongoose.connection?.readyState !== 1) {
+    return;
+  }
   PaymentAuditLog.create(payload).catch((err) => {
     // Never throw — log to stderr only
     console.error(`❌ [PaymentAuditLog] Failed to write audit event "${payload?.event}":`, err.message);

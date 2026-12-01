@@ -1378,7 +1378,7 @@
 
 [data-theme='dark'] .mk-testimonial-card {
     background: #15100B;
-    border-color: #2F231A;
+    border-color: rgba(255, 255, 255, 0.1);
 }
 
 .mk-testimonial-card:hover {
@@ -1496,7 +1496,7 @@
 }
 
 [data-theme='dark'] .mk-tm-footer {
-    border-top-color: #2F231A;
+    border-top-color: rgba(255, 255, 255, 0.1);
 }
 
 .mk-tm-author-info {
@@ -1560,14 +1560,14 @@
 }
 
 [data-theme='dark'] .mk-tm-action-btn {
-    background: #1C1510;
-    border-color: #2F231A;
+    background: #1E202A;
+    border-color: rgba(255, 255, 255, 0.1);
     color: #FAF7F2;
 }
 
 .mk-tm-action-btn.edit:hover {
     background: #D4AF37;
-    color: #120D0A;
+    color: #15161D;
     border-color: #D4AF37;
 }
 
@@ -1647,7 +1647,7 @@
 
 [data-theme='dark'] .mk-modal-dialog {
     background: #18120E;
-    border-color: #2F231A;
+    border-color: rgba(255, 255, 255, 0.1);
     color: #FAF7F2;
 }
 
@@ -1661,7 +1661,7 @@
 }
 
 [data-theme='dark'] .mk-modal-header {
-    border-bottom-color: #2F231A;
+    border-bottom-color: rgba(255, 255, 255, 0.1);
 }
 
 .mk-modal-title {
@@ -1741,8 +1741,8 @@
 
 [data-theme='dark'] .mk-field input,
 [data-theme='dark'] .mk-field textarea {
-    background: #120D0A;
-    border-color: #2F231A;
+    background: #15161D;
+    border-color: rgba(255, 255, 255, 0.1);
     color: #FAF7F2;
 }
 
@@ -1774,9 +1774,9 @@
 }
 
 [data-theme='dark'] .mk-role-chip {
-    background: #1C1510;
-    border-color: #2F231A;
-    color: #C7B5A3;
+    background: #1E202A;
+    border-color: rgba(255, 255, 255, 0.1);
+    color: #A1A1AA;
 }
 
 .mk-role-chip:hover {
@@ -1786,7 +1786,7 @@
 
 .mk-role-chip.active {
     background: #D4AF37;
-    color: #120D0A;
+    color: #15161D;
     border-color: #D4AF37;
     font-weight: 700;
 }
@@ -1927,12 +1927,12 @@
 }
 
 [data-theme='dark'] .mk-modal-footer {
-    border-top-color: #2F231A;
+    border-top-color: rgba(255, 255, 255, 0.1);
 }
 
 .mk-btn-primary {
     background: #D4AF37;
-    color: #120D0A;
+    color: #15161D;
     border: none;
     border-radius: 10px;
     padding: 0.65rem 1.4rem;

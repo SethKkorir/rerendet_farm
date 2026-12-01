@@ -45,12 +45,16 @@ const MpesaPayment = ({ order, onSuccess, onError }) => {
     const interval = setInterval(async () => {
       try {
         const result = await dispatch(checkMpesaPaymentStatus(paymentId));
-        if (result.data.status === 'completed') {
+        const status = result.data?.status || result.status;
+        if (status === 'SUCCESS') {
           clearInterval(interval);
           onSuccess(result.data);
-        } else if (result.data.status === 'failed') {
+        } else if (status === 'FAILED' || status === 'CANCELLED') {
           clearInterval(interval);
           onError('Payment failed. Please try again.');
+        } else if (status === 'RECONCILIATION_REQUIRED') {
+          clearInterval(interval);
+          onError('Payment is being verified. Do not retry until its status is confirmed.');
         }
         // If still pending, continue polling
       } catch (error) {

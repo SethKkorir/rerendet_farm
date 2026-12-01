@@ -38,21 +38,35 @@ const DEFAULT_TESTIMONIALS = [
   }
 ];
 
+const readCachedReviews = () => {
+  try {
+    const raw = localStorage.getItem('rerendet_cached_reviews');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
 const Testimonials = () => {
   const { token, showAlert } = useContext(AppContext);
+  const cachedReviews = readCachedReviews();
   const [current, setCurrent] = useState(0);
-  const [apiReviews, setApiReviews] = useState([]);
+  const [apiReviews, setApiReviews] = useState(() => cachedReviews || []);
+  const [reviewsLoading, setReviewsLoading] = useState(() => !cachedReviews);
   const [isPaused, setIsPaused] = useState(false);
   const [showReviewModal, setShowReviewModal] = useState(false);
   const [reviewForm, setReviewForm] = useState({ rating: 5, comment: '' });
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Fetch reviews from API
+  // Fetch reviews from API without flashing dummy fallback before server responds
   useEffect(() => {
+    let isMounted = true;
     const fetchReviews = async () => {
       try {
         const res = await getTopReviews();
-        if (res.data.success && res.data.data && res.data.data.length > 0) {
+        if (res.data.success && Array.isArray(res.data.data) && res.data.data.length > 0) {
           const formatted = res.data.data.map(r => ({
             text: r.text || r.comment,
             author: r.author || r.name,
@@ -60,16 +74,28 @@ const Testimonials = () => {
             rating: r.rating || 5,
             id: r._id
           }));
-          setApiReviews(formatted);
+          if (isMounted) {
+            setApiReviews(formatted);
+            try {
+              localStorage.setItem('rerendet_cached_reviews', JSON.stringify(formatted));
+            } catch (_) { }
+          }
         }
       } catch (err) {
-        console.error("Failed to fetch reviews", err);
+        // Keep cached or fallback gracefully once loading settles
+      } finally {
+        if (isMounted) {
+          setReviewsLoading(false);
+        }
       }
     };
     fetchReviews();
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
-  const list = apiReviews.length > 0 ? apiReviews : DEFAULT_TESTIMONIALS;
+  const list = apiReviews.length > 0 ? apiReviews : (reviewsLoading ? [] : DEFAULT_TESTIMONIALS);
   const count = list.length;
 
   // Auto-play / Moving motion ("let it move yees")
@@ -120,13 +146,17 @@ const Testimonials = () => {
         try {
           const freshRes = await getTopReviews();
           if (freshRes.data.success && freshRes.data.data && freshRes.data.data.length > 0) {
-            setApiReviews(freshRes.data.data.map(r => ({
-              text: r.comment,
-              author: r.name,
-              role: r.isVerifiedPurchase ? "Verified Buyer" : "Coffee Club",
+            const refreshed = freshRes.data.data.map(r => ({
+              text: r.text || r.comment,
+              author: r.author || r.name,
+              role: r.role || (r.isVerifiedPurchase ? "Verified Buyer" : "Coffee Club"),
               rating: r.rating || 5,
               id: r._id
-            })));
+            }));
+            setApiReviews(refreshed);
+            try {
+              localStorage.setItem('rerendet_cached_reviews', JSON.stringify(refreshed));
+            } catch (_) { }
             setCurrent(0);
           }
         } catch { }
@@ -168,55 +198,67 @@ const Testimonials = () => {
 
           {/* Cards Track: Left, Center (Active), Right */}
           <div className="tm-cards-track">
-
-            {/* Left Card */}
-            {count > 1 && (
-              <div
-                className="tm-card side"
-                onClick={handlePrev}
-                title="View previous review"
-              >
+            {reviewsLoading && count === 0 ? (
+              <div className="tm-card active" aria-busy="true" style={{ minHeight: '210px', opacity: 0.7 }}>
                 <span className="tm-quote-mark open">“</span>
-                <div className="tm-card-content">
-                  <h3 className="tm-card-author">{prevItem?.author || 'Coffee Enthusiast'}</h3>
-                  <p className="tm-card-body">{prevItem?.text || ''}</p>
+                <div className="tm-card-content" style={{ width: '100%' }}>
+                  <div style={{ width: '42%', height: '16px', borderRadius: '6px', background: 'rgba(140, 130, 122, 0.2)', margin: '0 auto 14px' }} />
+                  <div style={{ width: '88%', height: '12px', borderRadius: '6px', background: 'rgba(140, 130, 122, 0.14)', margin: '0 auto 8px' }} />
+                  <div style={{ width: '74%', height: '12px', borderRadius: '6px', background: 'rgba(140, 130, 122, 0.14)', margin: '0 auto' }} />
                 </div>
                 <span className="tm-quote-mark close">”</span>
               </div>
+            ) : (
+              <>
+                {/* Left Card */}
+                {count > 1 && (
+                  <div
+                    className="tm-card side"
+                    onClick={handlePrev}
+                    title="View previous review"
+                  >
+                    <span className="tm-quote-mark open">“</span>
+                    <div className="tm-card-content">
+                      <h3 className="tm-card-author">{prevItem?.author || 'Coffee Enthusiast'}</h3>
+                      <p className="tm-card-body">{prevItem?.text || ''}</p>
+                    </div>
+                    <span className="tm-quote-mark close">”</span>
+                  </div>
+                )}
+
+                {/* Center Active Card (Elevated & Prominent) */}
+                <motion.div
+                  key={currentItem?.id || current}
+                  className="tm-card active"
+                  initial={{ opacity: 0.8, scale: 0.98 }}
+                  animate={{ opacity: 1, scale: 1.08 }}
+                  transition={{ duration: 0.45, ease: 'easeOut' }}
+                >
+                  <span className="tm-quote-mark open">“</span>
+                  <div className="tm-card-content">
+                    <h3 className="tm-card-author">{currentItem?.author || 'Coffee Enthusiast'}</h3>
+                    <p className="tm-card-body">{currentItem?.text || ''}</p>
+                  </div>
+                  <span className="tm-quote-mark close">”</span>
+                </motion.div>
+
+                {/* Right Card */}
+                {count > 2 && (
+                  <div
+                    className="tm-card side"
+                    onClick={handleNext}
+                    title="View next review"
+                  >
+                    <span className="tm-quote-mark open">“</span>
+                    <div className="tm-card-content">
+                      <h3 className="tm-card-author">{nextItem?.author || 'Coffee Enthusiast'}</h3>
+                      <p className="tm-card-body">{nextItem?.text || ''}</p>
+                    </div>
+                    <span className="tm-quote-mark close">”</span>
+                  </div>
+                )}
+              </>
             )}
-
-            {/* Center Active Card (Elevated & Prominent) */}
-            <motion.div
-              key={currentItem?.id || current}
-              className="tm-card active"
-              initial={{ opacity: 0.8, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1.08 }}
-              transition={{ duration: 0.45, ease: 'easeOut' }}
-            >
-              <span className="tm-quote-mark open">“</span>
-              <div className="tm-card-content">
-                <h3 className="tm-card-author">{currentItem?.author || 'Coffee Enthusiast'}</h3>
-                <p className="tm-card-body">{currentItem?.text || ''}</p>
-              </div>
-              <span className="tm-quote-mark close">”</span>
-            </motion.div>
-
-            {/* Right Card */}
-            {count > 2 && (
-              <div
-                className="tm-card side"
-                onClick={handleNext}
-                title="View next review"
-              >
-                <span className="tm-quote-mark open">“</span>
-                <div className="tm-card-content">
-                  <h3 className="tm-card-author">{nextItem?.author || 'Coffee Enthusiast'}</h3>
-                  <p className="tm-card-body">{nextItem?.text || ''}</p>
-                </div>
-                <span className="tm-quote-mark close">”</span>
-              </div>
-            )}
-
           </div>
 
           {/* Right Navigation Arrow */}

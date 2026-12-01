@@ -9,14 +9,18 @@ import Contact from '../models/Contact.js';
 import Settings from '../models/Settings.js';
 import { logActivity } from '../utils/activityLogger.js';
 import ActivityLog from '../models/ActivityLog.js'; // For fetching logs later
+import { verifyManualPaymentReport, rejectManualPaymentReport } from '../services/paybillLedgerService.js';
+import VerifiedPayment from '../models/VerifiedPayment.js';
+import MpesaCallback from '../models/MpesaCallback.js';
 import PaymentTransaction from '../models/PaymentTransaction.js';
 import mongoose from 'mongoose';
+import { broadcastOrderUpdate } from '../utils/orderEvents.js';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import sendEmail from '../utils/sendEmail.js';
-import { getMaintenanceEmail, getMaintenanceResolvedEmail, getOrderStatusEmail, getResetPasswordEmail, getPaymentConfirmedWithReceiptEmail, getPartialPaymentReceivedCustomerEmail } from '../utils/emailTemplates.js';
+import { getMaintenanceEmail, getMaintenanceResolvedEmail, getOrderStatusEmail, getResetPasswordEmail, getPaymentConfirmedWithReceiptEmail, getPartialPaymentReceivedCustomerEmail, getOrderRefundedEmail } from '../utils/emailTemplates.js';
 import { sendPaymentConfirmedAdminAlert, sendPartialPaymentAdminAlert } from '../utils/adminNotificationService.js';
-import { generateReceiptPDF, generateReceiptNumber } from '../utils/receiptGenerator.js';
+import { generateReceiptPDF, generateReceiptNumber, resolveReceiptIdentifiers } from '../utils/receiptGenerator.js';
 import nodemailer from 'nodemailer';
 import axios from 'axios';
 import { invalidateCatalog, redisClient, isRedisConnected } from '../config/redis.js';
@@ -230,6 +234,10 @@ const getOrders = asyncHandler(async (req, res) => {
     filter.$or = [
       { orderNumber: { $regex: search, $options: 'i' } },
       { trackingNumber: { $regex: search, $options: 'i' } },
+      { 'contact.name': { $regex: search, $options: 'i' } },
+      { 'contact.phone': { $regex: search, $options: 'i' } },
+      { 'contact.email': { $regex: search, $options: 'i' } },
+      { 'shippingAddress.name': { $regex: search, $options: 'i' } },
       { 'shippingAddress.firstName': { $regex: search, $options: 'i' } },
       { 'shippingAddress.lastName': { $regex: search, $options: 'i' } },
       { 'shippingAddress.email': { $regex: search, $options: 'i' } },
@@ -364,9 +372,17 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
 
   // Server-Side Transition Validation Matrix
   if (paymentStatus && order.paymentStatus !== paymentStatus) {
+    if (order.paymentStatus === 'paid' || order.paymentStatus === 'refunded') {
+      res.status(400);
+      throw new Error(`Payment is already ${order.paymentStatus} and locked. Use the Refund action to reverse a paid order.`);
+    }
     if (paymentStatus === 'refunded') {
       res.status(400);
       throw new Error('Refunding must be processed through the Initiate Refund action endpoint.');
+    }
+    if (paymentStatus === 'paid') {
+      res.status(400);
+      throw new Error('Record payments via Confirm Payment / Manual Override so a receipt and audit trail are created.');
     }
     if (!Order.validateTransition('paymentStatus', order.paymentStatus, paymentStatus)) {
       res.status(400);
@@ -375,11 +391,16 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
   }
 
   if (fulfillmentStatus && order.fulfillmentStatus !== fulfillmentStatus) {
-    if (['packed', 'shipped'].includes(fulfillmentStatus)) {
-      if (order.paymentMethod === 'paybill' && order.paymentStatus !== 'paid') {
+    // Golden Rule: Don't let an order move to "Roasting" until its payment status is Paid.
+    if (['roasting', 'packed', 'shipped', 'out_for_delivery'].includes(fulfillmentStatus)) {
+      if (order.paymentStatus !== 'paid') {
         res.status(400);
-        throw new Error('Cannot pack or ship a Paybill order until payment has been fully confirmed by an admin.');
+        throw new Error('Don\'t let an order move to "Roasting" or beyond until its payment status is Paid.');
       }
+    }
+    if (['shipped', 'out_for_delivery'].includes(fulfillmentStatus) && !String(trackingNumber || '').trim() && !order.trackingNumber) {
+      res.status(400);
+      throw new Error('A logistics tracking code is required before an order can be shipped or out for delivery.');
     }
     if (!Order.validateTransition('fulfillmentStatus', order.fulfillmentStatus, fulfillmentStatus)) {
       res.status(400);
@@ -448,15 +469,22 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
     await order.save();
     await order.populate('user', 'firstName lastName email');
 
+    // Broadcast real-time status update to active customer tracking pages
+    broadcastOrderUpdate(order);
+
     // Send Email
-    if ((fulfillmentStatus && ['shipped', 'delivered', 'returned'].includes(fulfillmentStatus)) || message) {
+    if ((fulfillmentStatus && ['packed', 'shipped', 'delivered', 'returned'].includes(fulfillmentStatus)) || message) {
       try {
+        const recipientEmail = order.contact?.email || order.shippingAddress?.email || order.user?.email;
+        const recipientName = order.contact?.name || order.shippingAddress?.firstName || order.user?.firstName || 'there';
+        if (!recipientEmail) throw new Error(`No customer email on order #${order.orderNumber}`);
+
         const settings = await Settings.getSettings();
         const logoUrl = settings?.store?.logo;
 
         const emailStatus = STATUS_LABELS[rawFulfill] || rawFulfill;
         const emailHtml = getOrderStatusEmail(
-          order.user.firstName,
+          recipientName,
           order.orderNumber,
           emailStatus,
           order.trackingNumber,
@@ -466,7 +494,7 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
         );
 
         await sendEmail({
-          to: order.user.email,
+          to: recipientEmail,
           subject: `Order Update: ${emailStatus} - #${order.orderNumber}`,
           html: emailHtml
         });
@@ -1771,12 +1799,37 @@ const getSalesAnalytics = asyncHandler(async (req, res) => {
       { $limit: 8 },
       { $project: { name: '$_id', sales: 1, revenue: 1, _id: 0 } }
     ]),
-    // Top Customers
+    // Top Customers (Registered & Guest buyers)
     Order.aggregate([
       { $match: { createdAt: { $gte: startDate }, paymentStatus: 'paid' } },
       { $lookup: { from: 'users', localField: 'user', foreignField: '_id', as: 'u' } },
-      { $unwind: '$u' },
-      { $group: { _id: '$user', name: { $first: { $concat: ['$u.firstName', ' ', '$u.lastName'] } }, orders: { $sum: 1 }, spent: { $sum: '$total' } } },
+      { $unwind: { path: '$u', preserveNullAndEmptyArrays: true } },
+      {
+        $group: {
+          _id: {
+            $ifNull: [
+              '$user',
+              { $ifNull: ['$contact.phone', { $ifNull: ['$shippingAddress.phone', '$_id'] }] }
+            ]
+          },
+          name: {
+            $first: {
+              $ifNull: [
+                '$contact.name',
+                {
+                  $cond: [
+                    { $ifNull: ['$u._id', false] },
+                    { $concat: [{ $ifNull: ['$u.firstName', ''] }, ' ', { $ifNull: ['$u.lastName', ''] }] },
+                    { $ifNull: ['$shippingAddress.name', 'Guest Customer'] }
+                  ]
+                }
+              ]
+            }
+          },
+          orders: { $sum: 1 },
+          spent: { $sum: '$total' }
+        }
+      },
       { $sort: { spent: -1 } },
       { $limit: 8 }
     ]),
@@ -2328,18 +2381,25 @@ const getAdminOverview = asyncHandler(async (req, res) => {
 // @route   GET /api/admin/reports/abandoned-carts
 // @access  Private/Admin
 const getAbandonedCartsReport = asyncHandler(async (req, res) => {
-  const AbandonedCheckout = (await import('../models/AbandonedCheckout.js').catch(() => null))?.default;
+  const CheckoutDraft = (await import('../models/CheckoutDraft.js').catch(() => null))?.default;
 
-  // If no AbandonedCheckout model exists, derive from orders with pending payment
-  const pendingOrders = await Order.find({ paymentStatus: 'pending', orderStatus: 'open' })
-    .populate({ path: 'user', select: 'firstName lastName email' })
-    .lean();
+  const [pendingOrders, checkoutDrafts, totalOrders, totalPaid] = await Promise.all([
+    Order.find({
+      $or: [{ paymentStatus: 'pending' }, { status: 'pending_payment' }],
+      orderStatus: 'open'
+    })
+      .populate({ path: 'user', select: 'firstName lastName email' })
+      .sort({ createdAt: -1 })
+      .lean(),
+    CheckoutDraft ? CheckoutDraft.find().sort({ updatedAt: -1 }).lean() : Promise.resolve([]),
+    Order.countDocuments({}),
+    Order.countDocuments({ paymentStatus: 'paid' })
+  ]);
 
-  const totalOrders = await Order.countDocuments({});
-  const totalPaid = await Order.countDocuments({ paymentStatus: 'paid' });
-  const abandonedCount = pendingOrders.length;
+  const abandonedCount = pendingOrders.length + checkoutDrafts.length;
   const abandonedRevenue = pendingOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
-  const cartAbandonmentRate = totalOrders > 0 ? Number(((abandonedCount / totalOrders) * 100).toFixed(1)) : 0;
+  const denominator = totalOrders + checkoutDrafts.length;
+  const cartAbandonmentRate = denominator > 0 ? Number(((abandonedCount / denominator) * 100).toFixed(1)) : 0;
 
   // Group by day
   const dailyMap = {};
@@ -2351,18 +2411,39 @@ const getAbandonedCartsReport = asyncHandler(async (req, res) => {
       dailyMap[key].value += Number(o.total) || 0;
     } catch { }
   }
+  for (const d of checkoutDrafts) {
+    try {
+      const key = new Date(d.updatedAt || Date.now()).toISOString().split('T')[0];
+      if (!dailyMap[key]) dailyMap[key] = { date: key, count: 0, value: 0 };
+      dailyMap[key].count += 1;
+    } catch { }
+  }
   const dailyAbandoned = Object.values(dailyMap).sort((a, b) => a.date.localeCompare(b.date));
 
   // Recent 10 abandoned
-  const recentAbandoned = pendingOrders.slice(0, 10).map(o => ({
+  const recentFromOrders = pendingOrders.slice(0, 10).map(o => ({
     orderId: o._id,
     orderNumber: o.orderNumber,
-    customerName: o.user ? `${o.user.firstName} ${o.user.lastName}` : 'Guest',
-    email: o.user?.email || o.shippingAddress?.email || '—',
+    customerName: o.contact?.name || (o.user ? `${o.user.firstName || ''} ${o.user.lastName || ''}`.trim() : (o.shippingAddress?.firstName || 'Guest')),
+    email: o.contact?.email || o.user?.email || o.shippingAddress?.email || (o.contact?.phone ? `+${o.contact.phone.slice(0, 5)}•••${o.contact.phone.slice(-3)}` : '—'),
     total: Number(o.total) || 0,
     items: (o.items || []).length,
     createdAt: o.createdAt
   }));
+
+  const recentFromDrafts = checkoutDrafts.slice(0, 10).map((d, idx) => ({
+    orderId: `draft-${idx}`,
+    orderNumber: 'DRAFT',
+    customerName: d.name || 'Guest Draft',
+    email: d.phone ? `+${String(d.phone).slice(0, 5)}•••${String(d.phone).slice(-3)}${d.contactConsent ? ' (SMS Consent)' : ''}` : '—',
+    total: 0,
+    items: 0,
+    createdAt: d.updatedAt
+  }));
+
+  const recentAbandoned = [...recentFromOrders, ...recentFromDrafts]
+    .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
+    .slice(0, 10);
 
   res.json({
     success: true,
@@ -2463,16 +2544,26 @@ const getCustomersReport = asyncHandler(async (req, res) => {
     .populate({ path: 'user', select: 'firstName lastName email createdAt' })
     .lean();
 
-  // Group orders by customer
+  // Group orders by customer (userId or guest phone/guestTokenHash)
   const customerOrdersMap = {};
   for (const o of allOrders) {
-    const id = (o.user?._id || o.user || 'guest').toString();
+    const id = (
+      o.user?._id ||
+      o.user ||
+      o.contact?.phone ||
+      o.shippingAddress?.phone ||
+      o.guestTokenHash ||
+      o._id
+    ).toString();
     if (!customerOrdersMap[id]) {
+      const guestName = o.contact?.name ||
+        `${o.shippingAddress?.firstName || ''} ${o.shippingAddress?.lastName || ''}`.trim() ||
+        'Guest Buyer';
       customerOrdersMap[id] = {
         id,
-        name: o.user ? `${o.user.firstName || ''} ${o.user.lastName || ''}`.trim() : 'Guest',
-        email: o.user?.email || '—',
-        joinedAt: o.user?.createdAt,
+        name: o.user ? `${o.user.firstName || ''} ${o.user.lastName || ''}`.trim() : guestName,
+        email: o.user?.email || o.contact?.email || o.shippingAddress?.email || '—',
+        joinedAt: o.user?.createdAt || o.createdAt,
         orders: [],
         totalSpent: 0
       };
@@ -2763,19 +2854,23 @@ const getPaymentTransactions = asyncHandler(async (req, res) => {
   if (search) {
     filter.$or = [
       { transactionId: { $regex: search, $options: 'i' } },
+      { checkoutRequestId: { $regex: search, $options: 'i' } },
+      { mpesaReceiptNumber: { $regex: search, $options: 'i' } },
       { 'metadata.phoneNumber': { $regex: search, $options: 'i' } },
       { 'metadata.mpesaPhoneNumber': { $regex: search, $options: 'i' } }
     ];
   }
 
   try {
-    const [transactions, total, statsAggregation] = await Promise.all([
+    const [transactions, total, statsAggregation, callbackCount, callbackAttention] = await Promise.all([
       PaymentTransaction.find(filter)
+        .select('-rawResponse')
         .populate({
           path: 'order',
           select: 'orderNumber total paymentStatus shippingAddress.email shippingAddress.phone',
           populate: { path: 'user', select: 'firstName lastName email' }
         })
+        .populate('user', 'firstName lastName email')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(parseInt(limit))
@@ -2789,7 +2884,13 @@ const getPaymentTransactions = asyncHandler(async (req, res) => {
             volume: { $sum: '$amount' }
           }
         }
-      ])
+      ]),
+      MpesaCallback.countDocuments({ status: { $in: ['UNMATCHED', 'REVIEW'] } }),
+      MpesaCallback.find({ status: { $in: ['UNMATCHED', 'REVIEW'] } })
+        .sort({ lastReceivedAt: -1 })
+        .limit(10)
+        .select('checkoutRequestId merchantRequestId status deliveryCount lastReceivedAt lastError')
+        .lean()
     ]);
 
     // Format stats matching the frontend requirements
@@ -2809,9 +2910,9 @@ const getPaymentTransactions = asyncHandler(async (req, res) => {
       if (statusKey === 'SUCCESS' || statusKey === 'PAID') {
         stats.success += count;
         stats.totalVolume += group.volume || 0;
-      } else if (statusKey === 'PENDING') {
+      } else if (['PENDING', 'INITIATING', 'PROCESSING', 'UNKNOWN', 'RECONCILIATION_REQUIRED'].includes(statusKey)) {
         stats.pending += count;
-      } else if (statusKey === 'FAILED') {
+      } else if (statusKey === 'FAILED' || statusKey === 'CANCELLED') {
         stats.failed += count;
       }
     });
@@ -2821,6 +2922,10 @@ const getPaymentTransactions = asyncHandler(async (req, res) => {
       data: {
         transactions,
         stats,
+        attention: {
+          callbackCount,
+          callbacks: callbackAttention
+        },
         totalTransactions: total,
         pagination: {
           current: parseInt(page),
@@ -2937,7 +3042,10 @@ const confirmPayment = asyncHandler(async (req, res) => {
     }
 
     const cleanCode = mpesaCode ? String(mpesaCode).trim().toUpperCase() : undefined;
-    const receiptNumber = order.receipt?.receiptNumber || generateReceiptNumber();
+    const receiptNumber =
+      order.receipt?.receiptNumber && /^#?REC-/i.test(String(order.receipt.receiptNumber))
+        ? String(order.receipt.receiptNumber).replace(/^#/, '').toUpperCase()
+        : generateReceiptNumber(order.orderNumber);
 
     order.paymentStatus = 'paid';
     order.paymentConfirmation = {
@@ -2981,6 +3089,8 @@ const confirmPayment = asyncHandler(async (req, res) => {
 
     await logActivity(req, 'COD_PAYMENT_CONFIRMED', `Confirmed COD payment of KES ${codAmount} for order #${order.orderNumber}`, order._id);
 
+    broadcastOrderUpdate(order);
+
     return res.json({
       success: true,
       message: 'Cash on Delivery payment confirmed successfully',
@@ -2988,228 +3098,106 @@ const confirmPayment = asyncHandler(async (req, res) => {
     });
   }
 
-  // Validate Paybill order rules
-  if (order.paymentMethod !== 'paybill') {
-    return res.status(400).json({
+  // Validate Paybill / M-Pesa order rules and verify through unified ledger
+  try {
+    const result = await verifyManualPaymentReport({
+      orderId: order._id,
+      cleanCode: mpesaCode,
+      amountReceived,
+      adminUser: req.user,
+      notes: req.body.notes || ''
+    });
+
+    if (result?.order) {
+      broadcastOrderUpdate(result.order);
+    }
+
+    return res.json({
+      success: true,
+      message: result.message,
+      data: result.order
+    });
+  } catch (err) {
+    return res.status(err.status || 400).json({
       success: false,
-      message: `Order payment method is '${order.paymentMethod}'. Confirm payment is designated for Paybill orders.`
+      message: err.message
     });
   }
+});
 
-  if (order.paymentStatus === 'paid') {
-    return res.status(400).json({
-      success: false,
-      message: 'Order is already marked as paid'
-    });
-  }
-
-  if (order.paymentStatus === 'expired' || order.orderStatus === 'cancelled') {
-    return res.status(400).json({
-      success: false,
-      message: 'Cannot confirm payment on an expired or cancelled order'
-    });
-  }
-
-  const cleanCode = (mpesaCode || '').trim().toUpperCase();
-  if (!cleanCode) {
-    return res.status(400).json({
-      success: false,
-      message: 'M-Pesa transaction reference code is required'
-    });
-  }
-
-  const parsedAmount = parseFloat(amountReceived);
-  if (isNaN(parsedAmount) || parsedAmount <= 0) {
-    return res.status(400).json({
-      success: false,
-      message: 'Amount received must be a positive number'
-    });
-  }
-
-  // Check if code was already verified on this same order
-  if (order.paymentConfirmations && order.paymentConfirmations.some(c => c.mpesaCode === cleanCode)) {
-    return res.status(409).json({
-      success: false,
-      message: `M-Pesa transaction code ${cleanCode} has already been verified for this order.`
-    });
-  }
-
-  // Pre-check for duplicate M-Pesa code across other orders
-  const duplicateOrder = await Order.findOne({
-    $or: [
-      { 'paymentConfirmation.mpesaCode': cleanCode },
-      { 'paymentConfirmations.mpesaCode': cleanCode }
-    ],
-    _id: { $ne: order._id }
-  });
-
-  if (duplicateOrder) {
-    return res.status(409).json({
-      success: false,
-      message: `M-Pesa reference code ${cleanCode} has already been confirmed on order #${duplicateOrder.orderNumber}`
-    });
-  }
-
-  // Calculate cumulative verified payments
-  const existingPaid = (order.paymentConfirmations || []).reduce((sum, c) => sum + (Number(c.amountReceived) || 0), 0);
-  const totalPaid = existingPaid + parsedAmount;
-  const isFullPayment = totalPaid >= order.total;
-  const outstandingBalance = Math.max(0, order.total - totalPaid);
-
-  const receiptNumber = (isFullPayment && order.receipt?.receiptNumber)
-    ? order.receipt.receiptNumber
-    : generateReceiptNumber();
-
-  const newConfirmation = {
-    mpesaCode: cleanCode,
-    amountReceived: parsedAmount,
-    confirmedBy: req.user._id,
-    confirmedAt: new Date(),
-    receiptNumber,
-    notes: req.body.notes || ''
-  };
-
-  order.paymentConfirmations.push(newConfirmation);
-  order.paymentConfirmation = {
-    mpesaCode: cleanCode,
-    amountReceived: parsedAmount,
-    confirmedBy: req.user._id,
-    confirmedAt: new Date()
-  };
-
-  order.receipt = {
-    receiptNumber,
-    issueDate: new Date(),
-    paymentType: isFullPayment ? 'full' : 'partial',
-    amountReceived: totalPaid,
-    outstandingBalance,
-    generatedAt: new Date()
-  };
-
-  order.paymentStatus = isFullPayment ? 'paid' : 'partially_paid';
-  if (isFullPayment) {
-    order.paymentVerificationStatus = 'verified';
-  }
-
-  order.orderEvents.push({
-    status: isFullPayment ? 'PAYMENT_CONFIRMED' : 'PAYMENT_PARTIAL',
-    note: isFullPayment
-      ? `Paybill full payment confirmed by admin ${req.user.email || 'Admin'}: KES ${parsedAmount} verified (Code: ${cleanCode}). Total paid: KES ${totalPaid}. Receipt #${receiptNumber}`
-      : `Partial payment recorded by admin: KES ${parsedAmount} verified (Code: ${cleanCode}). Total paid: KES ${totalPaid}/${order.total}. Outstanding: KES ${outstandingBalance}. Fulfillment remains blocked.`,
-    user: req.user._id
-  });
+// @desc    Reject unverified Paybill M-Pesa transaction code (up to 3 attempts; auto-cancels & releases stock on 3rd)
+// @route   POST /api/admin/orders/:id/reject-payment
+// @access  Private/Admin (payments:verify)
+const rejectPaymentReport = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { reason, cancelImmediately = false } = req.body || {};
 
   try {
-    await order.save();
-  } catch (saveErr) {
-    if (saveErr.code === 11000 || saveErr.message?.includes('duplicate key')) {
-      return res.status(409).json({
-        success: false,
-        message: `M-Pesa confirmation code ${cleanCode} has already been registered on another order.`
-      });
-    }
-    throw saveErr;
+    const result = await rejectManualPaymentReport({
+      orderId: id,
+      reason,
+      cancelImmediately: Boolean(cancelImmediately),
+      adminUser: req.user
+    });
+
+    await logActivity(
+      req,
+      result.cancelled ? 'ORDER_CANCELLED_INVALID_PAYMENT' : 'PAYMENT_CODE_REJECTED',
+      result.message,
+      result.order?._id
+    );
+
+    return res.json({
+      success: true,
+      cancelled: result.cancelled,
+      rejectionCount: result.rejectionCount,
+      attemptsRemaining: result.attemptsRemaining,
+      message: result.message,
+      data: result.order
+    });
+  } catch (err) {
+    return res.status(err.status || 400).json({
+      success: false,
+      message: err.message
+    });
   }
+});
 
-  // Trigger Notifications & Attach Generated PDF Receipt
-  const customerEmail = order.shippingAddress?.email || order.user?.email;
-  const customerName = order.shippingAddress?.firstName || order.user?.firstName || 'Valued Customer';
-
-  let logoUrl;
-  try {
-    const settings = await Settings.getSettings();
-    logoUrl = settings?.store?.logo;
-  } catch (_) {}
-
-  if (isFullPayment) {
-    // 1. Full Payment Admin Alert
-    try {
-      sendPaymentConfirmedAdminAlert(order).catch(console.error);
-    } catch (alertErr) {
-      console.error('❌ Failed to trigger admin alert on payment confirmation:', alertErr.message);
-    }
-
-    // 2. Full Payment Customer Email with Attached PDF Receipt
-    if (customerEmail) {
-      try {
-        const pdfBuffer = await generateReceiptPDF(order);
-        const emailHtml = getPaymentConfirmedWithReceiptEmail(
-          customerName,
-          order.orderNumber,
-          receiptNumber,
-          totalPaid,
-          logoUrl,
-          order._id.toString(),
-          order.trackingNumber
-        );
-
-        await sendEmail({
-          to: customerEmail,
-          subject: `Payment Confirmed & Receipt - Order #${order.orderNumber} - Rerendet Coffee`,
-          html: emailHtml,
-          attachments: [
-            {
-              filename: `Rerendet-Receipt-${receiptNumber}.pdf`,
-              content: pdfBuffer,
-              contentType: 'application/pdf'
-            }
-          ]
-        });
-      } catch (emailErr) {
-        console.error('❌ Failed to send receipt confirmation email:', emailErr.message);
-      }
-    }
-  } else {
-    // 1. Partial Payment Admin Alert
-    try {
-      sendPartialPaymentAdminAlert(order, cleanCode, parsedAmount, outstandingBalance).catch(console.error);
-    } catch (alertErr) {
-      console.error('❌ Failed to trigger partial payment admin alert:', alertErr.message);
-    }
-
-    // 2. Partial Payment Customer Email with Partial Acknowledgment
-    if (customerEmail) {
-      try {
-        const pdfBuffer = await generateReceiptPDF(order);
-        const emailHtml = getPartialPaymentReceivedCustomerEmail(
-          customerName,
-          order.orderNumber,
-          parsedAmount,
-          outstandingBalance,
-          receiptNumber,
-          logoUrl,
-          order._id.toString()
-        );
-
-        await sendEmail({
-          to: customerEmail,
-          subject: `Partial Payment Received - Order #${order.orderNumber} (KES ${outstandingBalance} balance)`,
-          html: emailHtml,
-          attachments: [
-            {
-              filename: `Rerendet-Acknowledgment-${receiptNumber}.pdf`,
-              content: pdfBuffer,
-              contentType: 'application/pdf'
-            }
-          ]
-        });
-      } catch (emailErr) {
-        console.error('❌ Failed to send partial payment email:', emailErr.message);
-      }
-    }
-  }
-
-  await logActivity(
-    req,
-    isFullPayment ? 'PAYBILL_PAYMENT_CONFIRMED' : 'PAYBILL_PARTIAL_PAYMENT',
-    `Verified KES ${parsedAmount} for order #${order.orderNumber} (Code: ${cleanCode}). Status: ${order.paymentStatus}`,
-    order._id
-  );
+// @desc    Get unified Paybill financial ledger and queue view
+// @route   GET /api/admin/paybill
+// @access  Private/Admin (payments:verify or orders:manage)
+const getPaybillLedger = asyncHandler(async (req, res) => {
+  const [
+    pendingReports,
+    verifiedPayments,
+    partialOrders,
+    unmatchedC2B,
+    reviews
+  ] = await Promise.all([
+    Order.find({ paymentStatus: 'payment_reported' })
+      .select('orderNumber total totalPaid outstandingBalance paymentReporting createdAt reservationExpiresAt')
+      .lean(),
+    VerifiedPayment.find().sort({ verifiedAt: -1 }).limit(100).lean(),
+    Order.find({ paymentStatus: 'partially_paid' })
+      .select('orderNumber total totalPaid outstandingBalance paymentConfirmations')
+      .lean(),
+    MpesaCallback.find({ callbackType: 'C2B_CONFIRMATION', status: { $in: ['UNMATCHED', 'REVIEW'] } })
+      .sort({ createdAt: -1 })
+      .lean(),
+    PaymentTransaction.find({ reconciliationState: { $in: ['REVIEW', 'DUPLICATE_PAYMENT', 'AMOUNT_MISMATCH', 'PAID_AFTER_CANCEL', 'EXCESS_PAYMENT'] } })
+      .sort({ updatedAt: -1 })
+      .lean()
+  ]);
 
   res.json({
     success: true,
-    message: isFullPayment ? 'Payment confirmed and receipt generated successfully' : `Partial payment of KES ${parsedAmount} recorded. Order remains pending balance.`,
-    data: order
+    data: {
+      pendingReports,
+      verifiedPayments,
+      partialOrders,
+      unmatchedC2B,
+      reviews
+    }
   });
 });
 
@@ -3239,6 +3227,23 @@ const downloadAdminOrderReceipt = asyncHandler(async (req, res) => {
     });
   }
 
+  const { cleanReceiptNo, transactionRef } = resolveReceiptIdentifiers(order);
+  if (!order.receipt || order.receipt.receiptNumber !== cleanReceiptNo) {
+    if (!order.transactionId && transactionRef) {
+      order.transactionId = transactionRef;
+    }
+    order.receipt = {
+      ...(order.receipt || {}),
+      receiptNumber: cleanReceiptNo,
+      issueDate: order.receipt?.issueDate || new Date(),
+      paymentType: order.paymentStatus === 'partially_paid' ? 'partial' : (order.receipt?.paymentType || 'full'),
+      amountReceived: order.totalPaid || order.receipt?.amountReceived || order.total,
+      outstandingBalance: Math.max(0, (order.total || 0) - (order.totalPaid || order.total || 0)),
+      generatedAt: order.receipt?.generatedAt || new Date()
+    };
+    try { await order.save(); } catch (_) { }
+  }
+
   await generateReceiptPDF(order, res);
 });
 
@@ -3260,10 +3265,11 @@ const refundOrder = asyncHandler(async (req, res) => {
     throw new Error('Order not found');
   }
 
-  if (order.paymentStatus !== 'paid') {
+  if (!['paid', 'partially_paid'].includes(order.paymentStatus)) {
     res.status(400);
-    throw new Error('Can only refund orders that have already been fully paid');
+    throw new Error('Can only refund orders that have received a full or partial payment');
   }
+  const refundAmount = Number(order.totalPaid) > 0 ? Number(order.totalPaid) : Number(order.total);
 
   // Find original successful transaction
   const tx = await PaymentTransaction.findOne({ order: order._id, status: 'SUCCESS' });
@@ -3318,7 +3324,7 @@ const refundOrder = asyncHandler(async (req, res) => {
     order: order._id,
     provider: tx ? tx.provider : 'MPESA',
     transactionId: `REFUND-${Date.now()}`,
-    amount: order.total,
+    amount: refundAmount,
     currency: 'KES',
     status: 'FAILED',
     rawResponse: { refunded: true, reason, gatewayRefundSuccess, refundDetails },
@@ -3332,6 +3338,22 @@ const refundOrder = asyncHandler(async (req, res) => {
       $set: { inStock: true }
     });
   }
+
+  // 3b. Email customer refund notice (email only)
+  const refundEmailTo = order.contact?.email || order.shippingAddress?.email;
+  if (refundEmailTo) {
+    sendEmail({
+      to: refundEmailTo,
+      subject: `Refund Processed - Order #${order.orderNumber} - Rerendet Coffee`,
+      html: getOrderRefundedEmail({
+        name: order.contact?.name || order.shippingAddress?.firstName,
+        orderNumber: order.orderNumber,
+        refundAmount,
+        reason
+      })
+    }).catch(err => console.error('Refund email failed:', err.message));
+  }
+  broadcastOrderUpdate(order);
 
   // 4. Log admin activity
   await logActivity(req, 'INITIATED_REFUND', `Refunded order #${order.orderNumber}. Reason: ${reason}. Gateway: ${gatewayRefundSuccess ? 'Automated' : 'Manual'}`, order._id);
@@ -3728,6 +3750,8 @@ export {
   getPaymentTransactions,
   manualPaymentOverride,
   confirmPayment,
+  rejectPaymentReport,
+  getPaybillLedger,
   downloadAdminOrderReceipt,
   refundOrder,
   getReconciliationReport,

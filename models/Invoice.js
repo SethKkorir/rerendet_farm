@@ -20,6 +20,17 @@ const clientInfoSchema = new mongoose.Schema({
   country: { type: String, default: 'Kenya' }
 });
 
+const issuerInfoSchema = new mongoose.Schema({
+  mode: { type: String, enum: ['rerendet', 'custom'], default: 'rerendet' },
+  name: { type: String, default: '' },
+  tagline: { type: String, default: '' },
+  email: { type: String, default: '' },
+  phone: { type: String, default: '' },
+  address: { type: String, default: '' },
+  kraPin: { type: String, default: '' },
+  logo: { type: String, default: '' }
+}, { _id: false });
+
 const invoiceSchema = new mongoose.Schema(
   {
     invoiceNumber: {
@@ -32,6 +43,10 @@ const invoiceSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Order',
       required: false
+    },
+    issuer: {
+      type: issuerInfoSchema,
+      default: () => ({ mode: 'rerendet' })
     },
     client: clientInfoSchema,
     items: [invoiceItemSchema],
@@ -73,13 +88,13 @@ const invoiceSchema = new mongoose.Schema(
 
     // Signature
     signatureImage: { type: String, default: '' },
-    signatoryName: { type: String, default: 'Authorized Farm Signatory' },
+    signatoryName: { type: String, default: 'Authorized Signatory' },
 
     // Notes & Footer
     notes: { type: String, default: '' },
     paymentInstructions: {
       type: String,
-      default: 'M-Pesa Till: 5412345 | Bank: Equity Bank Kenya, Acc: Rerendet Coffee Farm'
+      default: 'M-Pesa Paybill: 516600 | Account: 934558 (Rerendet Coffee)'
     },
 
     createdBy: {

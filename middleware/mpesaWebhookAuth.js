@@ -32,25 +32,28 @@ const isSafaricomIP = (ip) => {
     return true;
   }
 
-  // Localhost sandbox check
-  if (cleanIP === '127.0.0.1' || cleanIP === '::1') return true;
-
   return false;
 };
 
 export const mpesaWebhookAuth = (req, res, next) => {
-  // Extract client IP resolving standard proxies
-  let ip = req.headers['x-forwarded-for'] 
-    ? req.headers['x-forwarded-for'].split(',')[0].trim() 
-    : (req.ip || req.socket.remoteAddress || '');
+  // Express resolves req.ip using the configured trusted proxy chain.
+  const forwardedFirst = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const ip = req.ip || forwardedFirst || req.socket.remoteAddress || '';
+  const isNonProduction = process.env.NODE_ENV !== 'production';
+  const isSandboxMpesa = String(process.env.MPESA_ENVIRONMENT || '').trim().toLowerCase() === 'sandbox';
+  const allowBypass =
+    isSandboxMpesa ||
+    process.env.MPESA_ALLOW_ALL_CALLBACK_IPS === 'true' ||
+    (isNonProduction &&
+      (process.env.NODE_ENV === 'development' ||
+        process.env.NODE_ENV === 'test' ||
+        process.env.BYPASS_IP_CHECK === 'true'));
 
-  const isDev = process.env.NODE_ENV === 'development' || process.env.BYPASS_IP_CHECK === 'true';
+  console.log(`📡 [M-Pesa Webhook Auth] incoming request from IP: ${ip} (Bypass: ${allowBypass}, Env: ${process.env.MPESA_ENVIRONMENT || 'unset'})`);
 
-  console.log(`📡 [M-Pesa Webhook Auth] incoming request from IP: ${ip} (Dev Mode: ${isDev})`);
-
-  if (!isSafaricomIP(ip)) {
-    if (isDev) {
-      console.warn(`⚠️ [M-Pesa Webhook Auth] BYPASSED IP verification in development for: ${ip}`);
+  if (!isSafaricomIP(ip) && !isSafaricomIP(forwardedFirst)) {
+    if (allowBypass) {
+      console.warn(`⚠️ [M-Pesa Webhook Auth] BYPASSED IP verification for: ${ip}`);
       return next();
     }
     console.error(`🚫 [M-Pesa Webhook Auth] BLOCKED unauthorized callback attempt from IP: ${ip}`);
@@ -84,11 +87,7 @@ const buildRateLimiter = () => {
     max: 20,             // Max 20 requests per IP per window
     standardHeaders: true,
     legacyHeaders: false,
-    keyGenerator: (req) => {
-      // Resolve real IP behind Vercel/proxy
-      const forwarded = req.headers['x-forwarded-for'];
-      return forwarded ? forwarded.split(',')[0].trim() : (req.ip || 'unknown');
-    },
+    keyGenerator: (req) => req.ip || 'unknown',
     handler: (req, res) => {
       console.warn(`🚦 [M-Pesa Rate Limiter] 429 Too Many Requests from IP: ${req.ip}`);
       return res.status(429).json({

@@ -9,7 +9,7 @@ import BrewGuideModal from '../BrewGuide/BrewGuideModal';
 import './About.css';
 
 const About = () => {
-  const { publicSettings } = useContext(AppContext);
+  const { publicSettings, showNotification } = useContext(AppContext);
   const [isBrewGuideOpen, setIsBrewGuideOpen] = useState(false);
 
   const aboutData = publicSettings?.about || {};
@@ -72,13 +72,19 @@ const About = () => {
               {/* Actions Row */}
               <div className="about-actions-row">
                 <button
-                  className="about-cta-btn"
-                  onClick={() => setIsBrewGuideOpen(true)}
-                  aria-label="Open Highland Brewing Guide"
+                  type="button"
+                  className="about-cta-btn about-cta-btn--coming-soon"
+                  onClick={() => {
+                    if (showNotification) {
+                      showNotification('How to Brew & Our Process guide is coming soon! Stay tuned.', 'info');
+                    }
+                  }}
+                  aria-label="How to Brew & Our Process (Coming Soon)"
+                  title="How to Brew & Our Process — Coming Soon"
                 >
                   <FaMugHot className="about-btn-icon-leading" />
                   <span>How to Brew & Our Process</span>
-                  <FaArrowRight className="about-btn-arrow" />
+                  <span className="about-badge-coming-soon">Coming Soon</span>
                 </button>
               </div>
 

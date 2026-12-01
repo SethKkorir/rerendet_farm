@@ -18,18 +18,18 @@
 }
 
 [data-theme='dark'] {
-  --tm-bg: var(--bg-home, #201104);
-  --tm-card-bg: var(--bg-card, #2c180b);
-  --tm-card-border: var(--border-main, rgba(216, 150, 78, 0.22));
-  --tm-text-title: #fffaf5;
-  --tm-text-author: #fffaf5;
-  --tm-text-body: #dfccba;
-  --tm-quote: #d8964e;
-  --tm-card-shadow-active: 0 20px 45px rgba(0, 0, 0, 0.65);
-  --tm-card-shadow-side: 0 8px 24px rgba(0, 0, 0, 0.4);
-  --tm-btn-bg: var(--bg-surface, #341d0e);
-  --tm-btn-border: rgba(216, 150, 78, 0.25);
-  --tm-btn-color: #fffaf5;
+  --tm-bg: var(--bg-home, #15161D);
+  --tm-card-bg: var(--bg-card, #1E202A);
+  --tm-card-border: var(--border-main, rgba(255, 255, 255, 0.1));
+  --tm-text-title: #FFFFFF;
+  --tm-text-author: #FFFFFF;
+  --tm-text-body: #A1A1AA;
+  --tm-quote: #D4A359;
+  --tm-card-shadow-active: 0 20px 45px rgba(0, 0, 0, 0.85);
+  --tm-card-shadow-side: 0 8px 24px rgba(0, 0, 0, 0.6);
+  --tm-btn-bg: var(--bg-surface, #2A2D3C);
+  --tm-btn-border: rgba(255, 255, 255, 0.12);
+  --tm-btn-color: #FFFFFF;
 }
 
 /* ══ Testimonials Root Section ═════════════════════════════════════ */

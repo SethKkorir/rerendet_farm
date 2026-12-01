@@ -429,7 +429,7 @@ We strive to deliver freshly roasted highland Kenyan coffee quickly, reliably, a
 All beans are small-batch roasted upon order confirmation at high elevations in Kenya.
 - **Standard Orders**: Hand-roasted and packed within 1–2 business days.
 - **Same-Day Queue**: Orders placed before 12:00 PM are scheduled for roasting on the same calendar day.
-- **Dispatch Tracking**: As soon as your order leaves our roastery, an automated SMS and email tracking link are dispatched.
+- **Dispatch Tracking**: As soon as your order leaves our roastery, an automated email tracking link is dispatched.
 
 ## 2. Delivery Methods & Timelines
 - **Nairobi Express Courier**: Delivered within 12–24 hours directly to your doorstep or office.
@@ -493,7 +493,7 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
 
 ## 2. How We Use Your Information
 - To safely fulfill and dispatch your orders with trusted couriers.
-- To send real-time SMS delivery notifications.
+- To send real-time email delivery notifications.
 - We **never** sell, rent, or trade your personal information to third-party advertisers.
 
 [!] Security: Payment transactions are processed via PCI-DSS encrypted payment gateways and official Safaricom Daraja API. We never store credit card numbers or M-Pesa PINs on our servers.
@@ -628,7 +628,7 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
     },
     shippingPolicy: {
       summary: "There's an update in our delivery terms to ensure your highland coffee arrives fresher and faster across all Kenyan counties.",
-      faqAnswer: "Your coffee is custom-roasted and dispatched within 24 hours. Nairobi deliveries arrive within 12-24 hours; countrywide express hubs arrive within 24-48 hours with live SMS tracking.",
+      faqAnswer: "Your coffee is custom-roasted and dispatched within 24 hours. Nairobi deliveries arrive within 12-24 hours; countrywide express hubs arrive within 24-48 hours with live email tracking.",
       card1Label: "Dispatch & Roasting Schedule",
       card1Excerpt: "All coffee is roasted in dedicated small batches upon order confirmation. Orders placed before 12:00 PM are queued for same-day roasting and handover to express couriers within 24 hours.",
       card2Label: "County Delivery & Live Tracking",
@@ -1018,7 +1018,7 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                     <div className="st-grid-2">
                       <Input 
                         label="WhatsApp Phone Number" 
-                        hint="e.g. +254 711 245 765 or 0711245765 (Used across the entire store for customer WhatsApp chat)" 
+                        hint="e.g. +254 705 684 894 or 0705684894 (Used across the entire store for customer WhatsApp chat)"
                         value={s.whatsappSupport?.phoneNumber || s.seo?.social?.whatsapp || ''} 
                         onChange={v => {
                           setNested('whatsappSupport', 'phoneNumber', v);
@@ -1147,7 +1147,7 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                       </div>
                       <div className="st-field">
                         <label className="st-label"><FaWhatsapp style={{ color: '#25d366' }} /> WhatsApp</label>
-                        <input className="st-input" value={s.seo?.social?.whatsapp || ''} onChange={e => setNested('seo', 'social', 'whatsapp', e.target.value)} placeholder="https://wa.me/254700000000" />
+                        <input className="st-input" value={s.seo?.social?.whatsapp || ''} onChange={e => setNested('seo', 'social', 'whatsapp', e.target.value)} placeholder="https://wa.me/254705684894" />
                       </div>
                     </div>
                   </Section>
@@ -1774,14 +1774,24 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                     </div>
                   </Section>
 
-                  <Section title="M-Pesa Till &amp; Paybill Configuration" subtitle="Configure Lipa na M-Pesa Buy Goods Till for instant STK Push and Paybill details" icon={<FaMobileAlt />} accent="#10b981">
+                  <Section title="M-Pesa Till &amp; Paybill Configuration" subtitle="STK Push credentials are managed only in the backend environment; Paybill details below are for manual payment instructions." icon={<FaMobileAlt />} accent="#10b981">
                     <div className="st-grid-2">
-                      <Input
-                        label="M-Pesa Till Number (Buy Goods STK Push)"
-                        value={s.payment?.mpesaTillNumber || ''}
-                        onChange={v => set('payment', 'mpesaTillNumber', v)}
-                        placeholder="e.g. 9876543 (Buy Goods Till)"
-                      />
+                      <div style={{ gridColumn: '1 / -1', padding: '1rem', borderRadius: '10px', background: 'rgba(16, 185, 129, 0.08)' }}>
+                        <strong>
+                          STK Push configuration: {s.payment?.mpesaStkConfig?.configured ? 'Ready' : 'Incomplete'}
+                        </strong>
+                        <p style={{ margin: '0.5rem 0 0' }}>
+                          Set the Daraja consumer key, consumer secret, passkey, shortcode or till, environment, and callback URL in the backend environment. Do not enter API credentials in admin settings.
+                        </p>
+                        {s.payment?.mpesaTillNumber && (
+                          <p style={{ margin: '0.5rem 0 0' }}>Configured STK Till: {s.payment.mpesaTillNumber}</p>
+                        )}
+                        {Array.isArray(s.payment?.mpesaStkConfig?.missing) && s.payment.mpesaStkConfig.missing.length > 0 && (
+                          <p style={{ margin: '0.5rem 0 0' }}>
+                            Missing configuration: {s.payment.mpesaStkConfig.missing.join(', ')}
+                          </p>
+                        )}
+                      </div>
                       <Input
                         label="Till / Business Name"
                         value={s.payment?.tillName || 'Rerendet Farm'}
@@ -1805,13 +1815,6 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                         value={s.payment?.paybillName || 'Rerendet Farm'}
                         onChange={v => set('payment', 'paybillName', v)}
                         placeholder="Rerendet Farm"
-                      />
-                      <Input
-                        label="M-Pesa Daraja Passkey (Live/Sandbox STK Push)"
-                        type="password"
-                        value={s.payment?.mpesaPasskey || ''}
-                        onChange={v => set('payment', 'mpesaPasskey', v)}
-                        placeholder="Enter Daraja passkey to override env"
                       />
                     </div>
                   </Section>

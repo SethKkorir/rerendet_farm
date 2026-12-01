@@ -26,8 +26,8 @@
 }
 
 [data-theme='dark'] .premium-cart-sidebar {
-  background: #201104;
-  border-left-color: rgba(216, 150, 78, 0.25);
+  background: #1A1C24;
+  border-left-color: rgba(255, 255, 255, 0.1);
 }
 
 /* ── Header ── */
@@ -40,7 +40,7 @@
 }
 
 [data-theme='dark'] .p-cart-header {
-  border-bottom-color: rgba(216, 150, 78, 0.2);
+  border-bottom-color: rgba(255, 255, 255, 0.08);
 }
 
 .p-cart-title {
@@ -92,9 +92,9 @@
 }
 
 [data-theme='dark'] .p-cart-close:hover {
-  background: #d8964e;
-  color: #1a0d03;
-  border-color: #d8964e;
+  background: #D4A359;
+  color: #15161D;
+  border-color: #D4A359;
 }
 
 /* ── Content ── */
@@ -124,8 +124,8 @@
 }
 
 [data-theme='dark'] .p-cart-item {
-  background: #2c180b;
-  border-color: rgba(216, 150, 78, 0.2);
+  background: #242634;
+  border-color: rgba(255, 255, 255, 0.1);
 }
 
 .p-cart-item:hover {
@@ -149,8 +149,8 @@
 }
 
 [data-theme='dark'] .p-item-thumb {
-  background: #1a0d03;
-  border-color: rgba(216, 150, 78, 0.15);
+  background: #08080A;
+  border-color: rgba(255, 255, 255, 0.08);
 }
 
 .p-item-thumb img {
@@ -249,8 +249,8 @@
 }
 
 [data-theme='dark'] .p-item-stepper {
-  background: #1a0d03;
-  border-color: rgba(216, 150, 78, 0.25);
+  background: #08080A;
+  border-color: rgba(255, 255, 255, 0.12);
 }
 
 .p-item-stepper button {
@@ -330,8 +330,8 @@
 }
 
 [data-theme='dark'] .p-shop-btn {
-  background: #d8964e;
-  color: #1a0d03;
+  background: #D4A359;
+  color: #15161D;
 }
 
 .p-shop-btn:hover {
@@ -348,8 +348,8 @@
 }
 
 [data-theme='dark'] .p-cart-footer {
-  background: #201104;
-  border-top-color: rgba(216, 150, 78, 0.2);
+  background: #1A1C24;
+  border-top-color: rgba(255, 255, 255, 0.08);
 }
 
 .p-shipping-row {
@@ -395,7 +395,7 @@
 }
 
 [data-theme='dark'] .p-total-amount {
-  color: #fffaf5;
+  color: #FFFFFF;
 }
 
 .p-cart-actions {
@@ -424,9 +424,9 @@
 }
 
 [data-theme='dark'] .p-checkout-btn {
-  background: #d8964e;
-  color: #1a0d03;
-  border-color: #d8964e;
+  background: #D4A359;
+  color: #15161D;
+  border-color: #D4A359;
 }
 
 .p-checkout-btn:hover {
@@ -437,32 +437,7 @@
 }
 
 [data-theme='dark'] .p-checkout-btn:hover {
-  background: #e5a85b;
-}
-
-/* WhatsApp Button */
-.p-whatsapp-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0.85rem 1.15rem;
-  border-radius: 99px;
-  background: #25D366;
-  color: #FFFFFF;
-  border: none;
-  font-size: 0.85rem;
-  font-weight: 700;
-  cursor: pointer;
-  transition: all 0.22s ease;
-  min-height: 46px;
-  white-space: nowrap;
-}
-
-.p-whatsapp-btn:hover {
-  background: #1EBE5D;
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(37, 211, 102, 0.3);
+  background: #E5B869;
 }
 
 @media (max-width: 480px) {

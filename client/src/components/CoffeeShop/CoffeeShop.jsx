@@ -7,6 +7,7 @@ import {
 } from 'react-icons/fa';
 import { motion, AnimatePresence } from 'framer-motion';
 import { isProductOutOfStock, getAvailableStockCount } from '../../utils/stockValidator';
+import { getAdminWhatsAppNumber } from '../../utils/whatsappHelper';
 import './CoffeeShop.css';
 
 /* ══════════════════════════════════════════════════════════
@@ -323,7 +324,7 @@ const CoffeeCard = ({ product, index, handleAddToCart, addingToCart, setSelected
 
   const onWhatsAppClick = (e) => {
     e.stopPropagation();
-    const phone = (publicSettings?.support?.whatsapp || '+254700000000').replace(/[^0-9]/g, '');
+    const phone = getAdminWhatsAppNumber(publicSettings);
     const originUrl = typeof window !== 'undefined' ? window.location.origin : '';
     const itemUrl = `${originUrl}/product/${product.slug || product._id}`;
     const sizeText = selectedSize?.size && selectedSize.size !== 'Standard' ? ` (${selectedSize.size})` : '';
@@ -615,7 +616,7 @@ const QuickViewModal = ({ product, onClose, onAddToCart, addingToCart }) => {
   };
 
   const handleWhatsApp = () => {
-    const phone = (publicSettings?.support?.whatsapp || '+254700000000').replace(/[^0-9]/g, '');
+    const phone = getAdminWhatsAppNumber(publicSettings);
     const originUrl = typeof window !== 'undefined' ? window.location.origin : '';
     const itemUrl = `${originUrl}/product/${product.slug || product._id}`;
     const grindText = isCoffee ? ` | Grind: ${selectedGrind}` : '';
@@ -835,7 +836,7 @@ const CoffeeShop = () => {
   const { addToCart, showAlert } = useContext(AppContext);
   const [products, setProducts] = useState(() => {
     try {
-      const cached = sessionStorage.getItem('rerendet_cached_products');
+      const cached = localStorage.getItem('rerendet_cached_products') || sessionStorage.getItem('rerendet_cached_products');
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -846,7 +847,7 @@ const CoffeeShop = () => {
 
   const [loading, setLoading] = useState(() => {
     try {
-      const cached = sessionStorage.getItem('rerendet_cached_products');
+      const cached = localStorage.getItem('rerendet_cached_products') || sessionStorage.getItem('rerendet_cached_products');
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) return false;
@@ -878,7 +879,9 @@ const CoffeeShop = () => {
       if (result.success && Array.isArray(result.data?.products)) {
         setProducts(result.data.products);
         try {
-          sessionStorage.setItem('rerendet_cached_products', JSON.stringify(result.data.products));
+          const serialized = JSON.stringify(result.data.products);
+          localStorage.setItem('rerendet_cached_products', serialized);
+          sessionStorage.setItem('rerendet_cached_products', serialized);
         } catch (_) { }
       } else {
         setProducts([]);

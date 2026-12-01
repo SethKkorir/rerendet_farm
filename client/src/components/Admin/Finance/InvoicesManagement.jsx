@@ -109,7 +109,7 @@ const InvoicesManagement = () => {
     navigate(`/admin/invoices/${id}?print=true`);
   };
 
-  const formatCurrency = (val) => `KES ${(Number(val) || 0).toLocaleString()}`;
+  const formatCurrency = (val, cur = 'KES') => `${cur} ${(Number(val) || 0).toLocaleString()}`;
 
   return (
     <div className="invoices-mgmt-page">
@@ -119,7 +119,7 @@ const InvoicesManagement = () => {
         <div className="im-title-group">
           <h2>Invoices & Commercial Billing</h2>
           <p className="im-subtitle">
-            Generate, track, and manage customer orders and B2B wholesale coffee invoices.
+            Generate, track, and manage Rerendet Coffee orders as well as custom external business invoices.
           </p>
         </div>
 
@@ -268,6 +268,7 @@ const InvoicesManagement = () => {
                         <div>
                           <strong className="im-doc-num">{inv.invoiceNumber}</strong>
                           <span className="im-doc-method">
+                            {inv.issuer?.mode === 'custom' && inv.issuer?.name ? `${inv.issuer.name} · ` : ''}
                             {inv.paymentMethod} {inv.paymentReference ? `· ${inv.paymentReference}` : ''}
                           </span>
                         </div>
@@ -291,7 +292,7 @@ const InvoicesManagement = () => {
                     </td>
 
                     <td className="col-amount">
-                      <strong className="im-amount">{formatCurrency(inv.total)}</strong>
+                      <strong className="im-amount">{formatCurrency(inv.total, inv.currency || 'KES')}</strong>
                     </td>
 
                     <td className="col-status">

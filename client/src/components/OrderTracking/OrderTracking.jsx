@@ -1,31 +1,76 @@
-// components/OrderTracking/OrderTracking.jsx
+// components/OrderTracking/OrderTracking.jsx — Highland Coffee Order Tracking Hub
 import React, { useState, useEffect, useContext } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import { AppContext } from '../../context/AppContext';
+import { getAdminWhatsAppNumber } from '../../utils/whatsappHelper';
+import { saveRecentOrder } from '../../utils/recentOrdersHelper';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     FaBox, FaTruck, FaCheckCircle, FaClock, FaMapMarkerAlt,
     FaCalendarAlt, FaChevronLeft, FaPhoneAlt, FaFileAlt,
-    FaHistory, FaSync, FaCoffee, FaWarehouse, FaMapMarkedAlt,
-    FaCopy, FaCheck, FaShieldAlt, FaWhatsapp
+    FaHistory, FaSync, FaCoffee, FaWarehouse,
+    FaCopy, FaCheck, FaShieldAlt, FaWhatsapp, FaReceipt,
+    FaExclamationTriangle, FaMobileAlt
 } from 'react-icons/fa';
+import { payOrder } from '../../api/api';
+import { resolveReceiptIdentifiers } from '../../utils/receiptHelper';
 import './OrderTracking.css';
 
 const OrderTracking = () => {
     const { id } = useParams();
     const navigate = useNavigate();
+    const location = useLocation();
     const { showNotification, token, publicSettings } = useContext(AppContext);
 
-    const [order, setOrder] = useState(null);
-    const [loading, setLoading] = useState(true);
+    const paybillNumber = publicSettings?.payment?.paybillNumber || '516600';
+    const paybillAccount = publicSettings?.payment?.paybillAccount || publicSettings?.payment?.mpesaPaybillAccount || '934558';
+
+    const searchParams = new URLSearchParams(location.search);
+    const accessToken = searchParams.get('token') || location.state?.accessToken || '';
+    const lookupPhone = searchParams.get('phone') || location.state?.lookupPhone || (() => {
+        try {
+            const raw = sessionStorage.getItem('rf_checkout_payment_state_v1');
+            return raw ? (JSON.parse(raw)?.phone || '') : '';
+        } catch { return ''; }
+    })();
+
+    const [order, setOrder] = useState(location.state?.order || null);
+    const [loading, setLoading] = useState(!location.state?.order);
     const [lastUpdated, setLastUpdated] = useState(new Date());
     const [copiedTracking, setCopiedTracking] = useState(false);
+    const [copiedAccount, setCopiedAccount] = useState(false);
+    const [copiedOrderNum, setCopiedOrderNum] = useState(false);
     const [showReportForm, setShowReportForm] = useState(false);
     const [reportMpesaCode, setReportMpesaCode] = useState('');
     const [reportNotes, setReportNotes] = useState('');
     const [submittingReport, setSubmittingReport] = useState(false);
     const [reportSuccess, setReportSuccess] = useState(false);
     const [confirmingDelivery, setConfirmingDelivery] = useState(false);
+    const [stkPhone, setStkPhone] = useState('');
+    const [stkState, setStkState] = useState('idle'); // 'idle' | 'sending' | 'waiting' | 'error'
+    const [stkMessage, setStkMessage] = useState('');
+
+    // Derived states available across all hooks and effects
+    const isCancelled = Boolean(order && (order.status === 'cancelled' || order.orderStatus === 'cancelled'));
+    const isPaid = Boolean(order && !isCancelled && (
+        order.paymentStatus === 'paid' ||
+        order.status === 'paid' ||
+        order.status === 'fulfilled' ||
+        (order.totalPaid > 0 && order.totalPaid >= (order.total || 1))
+    ));
+    const isExpired = Boolean(order && !isCancelled && (order.paymentStatus === 'expired' || (order.orderStatus === 'cancelled' && order.cancellationReason?.toLowerCase().includes('expired'))));
+    const isReported = Boolean(order && !isCancelled && !isPaid && (order.paymentStatus === 'payment_reported' || order.paymentReporting?.reported || reportSuccess));
+    const rejectionCount = Number(order?.paymentReporting?.rejectionCount || 0);
+    const maxCodeAttempts = Number(order?.paymentReporting?.maxAttempts || 3);
+    const attemptsRemaining = Math.max(0, maxCodeAttempts - rejectionCount);
+    const lastRejectedCode = order?.paymentReporting?.lastRejectedCode || null;
+    const lastRejectionReason = order?.paymentReporting?.lastRejectionReason || null;
+    const hasRejectedCode = Boolean(order && !isCancelled && !isReported && lastRejectedCode);
+    const isPaybill = order?.paymentMethod === 'paybill';
+    const isCod = order?.paymentMethod === 'cod';
+    const isPartial = Boolean(order && !isCancelled && order.paymentStatus === 'partially_paid');
+    const isPaybillUnpaid = Boolean(order && !isCancelled && isPaybill && !isPaid && !isExpired);
+    const fStatus = order?.fulfillmentStatus || 'unfulfilled';
 
     const handleConfirmDelivery = async () => {
         if (!order) return;
@@ -61,6 +106,19 @@ const OrderTracking = () => {
         setTimeout(() => setCopiedTracking(false), 2000);
     };
 
+    const handleCopyAccount = () => {
+        navigator.clipboard.writeText(paybillAccount);
+        setCopiedAccount(true);
+        setTimeout(() => setCopiedAccount(false), 2000);
+    };
+
+    const handleCopyOrderNumber = () => {
+        if (!order?.orderNumber) return;
+        navigator.clipboard.writeText(order.orderNumber);
+        setCopiedOrderNum(true);
+        setTimeout(() => setCopiedOrderNum(false), 2000);
+    };
+
     const handleReportPayment = async (e) => {
         e?.preventDefault();
         if (!order) return;
@@ -76,18 +134,37 @@ const OrderTracking = () => {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'X-Requested-With': 'XMLHttpRequest'
+                    'X-Requested-With': 'XMLHttpRequest',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                    ...(accessToken ? { 'X-Order-Access-Token': accessToken } : {})
                 },
                 body: JSON.stringify({
                     mpesaCode: reportMpesaCode,
-                    customerPhone: order.shippingAddress?.phone || '',
+                    customerPhone: order.shippingAddress?.phone || order.contact?.phone || lookupPhone || '',
                     notes: reportNotes
                 })
             });
             const data = await res.json();
             if (data.success) {
                 setReportSuccess(true);
+                setShowReportForm(false);
+                setReportMpesaCode('');
                 showNotification('Payment reported successfully! Awaiting verification.', 'success');
+                setOrder(prev => {
+                    if (!prev) return prev;
+                    return {
+                        ...prev,
+                        paymentStatus: data.data?.paymentStatus || 'payment_reported',
+                        paymentReporting: {
+                            ...(prev.paymentReporting || {}),
+                            reported: true,
+                            mpesaCode: cleanCode,
+                            reportedAt: new Date().toISOString(),
+                            lastRejectedCode: null,
+                            lastRejectionReason: null
+                        }
+                    };
+                });
                 fetchOrderDetails(false);
             } else {
                 showNotification(data.message || 'Failed to submit payment report', 'error');
@@ -99,29 +176,165 @@ const OrderTracking = () => {
         }
     };
 
-    // Initial fetch
+    // Sync local form/STK state whenever live order updates arrive (e.g. admin rejects code or confirms payment)
+    useEffect(() => {
+        if (!order) return;
+        const candidatePhone = order.contact?.phone || order.shippingAddress?.phone || lookupPhone || '';
+        if (candidatePhone && !stkPhone && !candidatePhone.includes('*')) {
+            setStkPhone(candidatePhone);
+        }
+        if (order.paymentStatus === 'paid' || order.status === 'paid') {
+            setStkState('idle');
+            setStkMessage('');
+        }
+        if (order.paymentStatus !== 'payment_reported' && order.paymentReporting?.reported === false) {
+            setReportSuccess(false);
+            if (order.paymentReporting?.lastRejectedCode) {
+                setShowReportForm(true);
+            }
+        }
+    }, [order, lookupPhone]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const handlePayViaStkPrompt = async (e) => {
+        e?.preventDefault();
+        if (!order) return;
+        const cleanPhone = stkPhone.trim();
+        if (!cleanPhone) {
+            setStkState('error');
+            setStkMessage('Enter the Safaricom M-Pesa phone number to receive the prompt.');
+            return;
+        }
+        setStkState('sending');
+        setStkMessage('');
+        try {
+            const idempotencyKey =
+                typeof crypto !== 'undefined' && crypto.randomUUID
+                    ? crypto.randomUUID()
+                    : `ot-stk-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+            const authPhone = order.contact?.phone || order.shippingAddress?.phone || lookupPhone || cleanPhone;
+            await payOrder(
+                order._id || order.orderNumber,
+                {
+                    phoneNumber: cleanPhone,
+                    phone: authPhone,
+                    orderNumber: order.orderNumber,
+                    token: accessToken || undefined
+                },
+                {
+                    headers: {
+                        'Idempotency-Key': idempotencyKey,
+                        ...(accessToken ? { 'X-Order-Access-Token': accessToken } : {})
+                    }
+                }
+            );
+            setStkState('waiting');
+            setStkMessage(`Check your phone (${cleanPhone}) for the M-Pesa PIN prompt. This page will update automatically as soon as payment completes.`);
+        } catch (err) {
+            setStkState('error');
+            setStkMessage(err?.response?.data?.message || 'Could not send M-Pesa prompt. Please check the number and try again.');
+        }
+    };
+
+    // 1. Initial fetch
     useEffect(() => {
         fetchOrderDetails(true);
     }, [id]);
 
-    // REAL-TIME POLLING: Fetch every 10 seconds for "Live" experience
+    // 2. REAL-TIME SERVER-SENT EVENTS (SSE) STREAM
+    // Receives updates from the server instantly the millisecond an admin confirms payment
     useEffect(() => {
-        // Stop polling if order is already delivered
-        if (order?.fulfillmentStatus === 'delivered') return;
+        if (!id) return;
+        const qs = new URLSearchParams();
+        if (accessToken) qs.set('token', accessToken);
+        if (lookupPhone) qs.set('phone', lookupPhone);
+        const streamUrl = `/api/orders/track/${encodeURIComponent(id)}/live${qs.toString() ? `?${qs.toString()}` : ''}`;
 
+        let eventSource = null;
+        try {
+            eventSource = new EventSource(streamUrl, { withCredentials: true });
+
+            eventSource.onmessage = (event) => {
+                try {
+                    const payload = JSON.parse(event.data);
+                    if (payload?.data) {
+                        setOrder(payload.data);
+                        saveRecentOrder(payload.data, accessToken);
+                        setLastUpdated(new Date());
+                    }
+                } catch (e) {
+                    // Ignore heartbeat comments
+                }
+            };
+
+            eventSource.onerror = () => {
+                // EventSource auto-retries in the background; fallback polling handles in the meantime
+            };
+        } catch (err) {
+            console.warn('SSE stream not available, relying on fast polling:', err);
+        }
+
+        return () => {
+            if (eventSource) {
+                eventSource.close();
+            }
+        };
+    }, [id, accessToken, lookupPhone]);
+
+    // 3. FAST ADAPTIVE POLLING & TAB VISIBILITY SYNC (Fallback)
+    useEffect(() => {
+        const orderFulfillment = order?.fulfillmentStatus || 'unfulfilled';
+        if (orderFulfillment === 'delivered') return;
+
+        const orderIsPaid = Boolean(
+            order && (
+                order.paymentStatus === 'paid' ||
+                order.status === 'paid' ||
+                order.status === 'fulfilled' ||
+                (order.totalPaid > 0 && order.totalPaid >= (order.total || 1))
+            )
+        );
+
+        // Poll every 3 seconds for active pending/unfulfilled orders, or 8s if paid
+        const pollMs = (!orderIsPaid || orderFulfillment !== 'delivered') ? 3000 : 8000;
         const pollInterval = setInterval(() => {
             fetchOrderDetails(false);
-        }, 10000);
+        }, pollMs);
 
-        return () => clearInterval(pollInterval);
-    }, [id, order?.fulfillmentStatus]);
+        // Instant refresh when user switches back to this tab
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === 'visible') {
+                fetchOrderDetails(false);
+            }
+        };
+
+        const handleFocus = () => {
+            fetchOrderDetails(false);
+        };
+
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        window.addEventListener('focus', handleFocus);
+
+        return () => {
+            clearInterval(pollInterval);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+            window.removeEventListener('focus', handleFocus);
+        };
+    }, [id, order?.fulfillmentStatus, order?.paymentStatus, order?.status, order?.totalPaid]);
 
     const fetchOrderDetails = async (isInitial = false) => {
         try {
-            if (isInitial) setLoading(true);
-            const response = await fetch(`/api/orders/track/${id}`, {
+            if (isInitial && !order) setLoading(true);
+            const qs = new URLSearchParams();
+            if (accessToken) qs.set('token', accessToken);
+            if (lookupPhone) qs.set('phone', lookupPhone);
+            const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+
+            const response = await fetch(`/api/orders/track/${encodeURIComponent(id)}${queryStr}`, {
+                credentials: 'include',
                 headers: {
-                    'Content-Type': 'application/json'
+                    'Content-Type': 'application/json',
+                    ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+                    ...(accessToken ? { 'X-Order-Access-Token': accessToken } : {})
                 }
             });
 
@@ -130,13 +343,16 @@ const OrderTracking = () => {
             const result = await response.json();
             if (result.success) {
                 setOrder(result.data);
+                saveRecentOrder(result.data, accessToken);
                 setLastUpdated(new Date());
             }
         } catch (error) {
             console.error('Fetch order error:', error);
-            if (isInitial) {
-                showNotification('Failed to load tracking details', 'error');
-                navigate('/account');
+            if (isInitial && !order) {
+                showNotification('Order not found. Please verify your tracking code.', 'error');
+                navigate(`/track-order?code=${encodeURIComponent(id)}`, {
+                    state: { trackingNumber: id }
+                });
             }
         } finally {
             if (isInitial) setLoading(false);
@@ -157,7 +373,9 @@ const OrderTracking = () => {
         if (!status) return 'Unknown';
         const s = status.toLowerCase();
         if (s === 'unfulfilled') return 'Confirmed';
-        if (s === 'packed') return 'Processing';
+        if (s === 'packed') return 'Roasting & Packaging';
+        if (s === 'shipped') return 'Out for Delivery';
+        if (s === 'delivered') return 'Delivered';
         return s.charAt(0).toUpperCase() + s.slice(1);
     };
 
@@ -166,77 +384,60 @@ const OrderTracking = () => {
             <div className="tracking-loader-screen">
                 <motion.div
                     className="coffee-loader"
-                    animate={{
-                        scale: [1, 1.1, 1],
-                        rotate: [0, 5, -5, 0]
-                    }}
+                    animate={{ scale: [1, 1.1, 1], rotate: [0, 5, -5, 0] }}
                     transition={{ duration: 2, repeat: Infinity }}
                 >
                     <FaCoffee />
                 </motion.div>
-                <p>Syncing tracking data...</p>
+                <p>Syncing highland roast tracking...</p>
             </div>
         );
     }
 
     if (!order) return null;
 
-    const paybillNumber = publicSettings?.payment?.paybillNumber || '516600';
-    const paybillAccount = publicSettings?.payment?.paybillAccount || '934558';
-    const whatsappNumber = publicSettings?.payment?.whatsappNumber || '254705684984';
+    const whatsappNumber = getAdminWhatsAppNumber(publicSettings);
 
-    const isCancelled = order.status === 'cancelled' || order.orderStatus === 'cancelled';
-    const isExpired = !isCancelled && (order.paymentStatus === 'expired' || (order.orderStatus === 'cancelled' && order.cancellationReason?.toLowerCase().includes('expired')));
-    const isReported = !isCancelled && (order.paymentStatus === 'payment_reported' || order.paymentReporting?.reported || reportSuccess);
-    const isPaybill = order.paymentMethod === 'paybill';
-    const isPaid = !isCancelled && order.paymentStatus === 'paid';
-    const isPartial = !isCancelled && order.paymentStatus === 'partially_paid';
-    const isPaybillUnpaid = !isCancelled && isPaybill && !isPaid && !isExpired;
-    const isPaybillPending = isPaybillUnpaid;
+    const customerFullName = order.contact?.name ||
+        (order.shippingAddress?.firstName ? `${order.shippingAddress.firstName} ${order.shippingAddress.lastName || ''}`.trim() : '') ||
+        order.user?.name ||
+        'Coffee Lover';
+    const customerFirstName = customerFullName.split(' ')[0] || 'Valued Customer';
 
-    const fStatus = order.fulfillmentStatus || 'unfulfilled';
+    const rawReceipt = order.receipt?.receiptNumber || '';
+    const { cleanReceiptNo } = resolveReceiptIdentifiers(order);
 
+    const receiptUrl = `/api/orders/${order._id || order.orderNumber}/receipt${accessToken ? `?token=${encodeURIComponent(accessToken)}` : ''}`;
+
+    const deliveryTown = order.shipping?.town || order.shippingAddress?.town || 'Bomet Town';
+    const deliveryCounty = order.shipping?.county || order.shippingAddress?.county || 'Bomet';
+
+    // Step configuration
     let progressSteps = [];
     let currentStatusIndex = 0;
 
-    if (isPaybill) {
+    if (isPaybill && !isPaid) {
         progressSteps = [
             { id: 'placed', label: 'Order Placed', icon: <FaCoffee />, desc: 'Fresh beans reserved' },
             {
                 id: 'awaiting_payment',
-                label: isReported ? 'Payment Reported' : isPartial ? 'Partially Paid' : 'Awaiting Payment',
+                label: isReported ? 'Payment Reported' : hasRejectedCode ? 'Action Required' : isPartial ? 'Partially Paid' : 'Awaiting Payment',
                 icon: <FaClock />,
-                desc: isReported ? 'Awaiting admin verification' : isPartial ? 'Balance outstanding' : 'M-Pesa Paybill transfer'
+                desc: isReported ? 'Verifying DTB transaction' : hasRejectedCode ? 'Update code or pay via prompt' : isPartial ? 'Balance outstanding' : 'M-Pesa Paybill transfer'
             },
-            { id: 'verified', label: 'Payment Verified', icon: <FaCheckCircle />, desc: 'Receipt issued' },
-            { id: 'packed', label: 'Roasting & Packing', icon: <FaWarehouse />, desc: 'Prepared at farm' },
-            { id: 'shipped', label: 'Out for Delivery', icon: <FaTruck />, desc: 'En route with courier' },
+            { id: 'roasting', label: 'Roasting & Packaging', icon: <FaWarehouse />, desc: 'Starts upon payment' },
+            { id: 'shipping', label: 'Out for Delivery', icon: <FaTruck />, desc: 'Highland courier dispatch' },
             { id: 'delivered', label: 'Delivered', icon: <FaBox />, desc: 'Arrived at your door' }
         ];
-
-        if (isExpired) {
-            currentStatusIndex = 1;
-        } else if (!isPaid) {
-            currentStatusIndex = 1;
-        } else if (fStatus === 'delivered') {
-            currentStatusIndex = 5;
-        } else if (fStatus === 'shipped') {
-            currentStatusIndex = 4;
-        } else if (fStatus === 'packed') {
-            currentStatusIndex = 3;
-        } else {
-            currentStatusIndex = 2;
-        }
-    } else {
-        // Cash on Delivery
+        currentStatusIndex = 1;
+    } else if (isCod) {
         progressSteps = [
             { id: 'placed', label: 'Order Placed', icon: <FaCoffee />, desc: 'Logged & confirmed' },
-            { id: 'packed', label: 'Roasting & Packing', icon: <FaWarehouse />, desc: 'Prepared at farm' },
-            { id: 'shipped', label: 'Out for Delivery', icon: <FaTruck />, desc: 'En route with courier' },
+            { id: 'roasting', label: 'Roasting & Packaging', icon: <FaWarehouse />, desc: 'Prepared at farm' },
+            { id: 'shipping', label: 'Out for Delivery', icon: <FaTruck />, desc: 'En route with courier' },
             { id: 'delivered', label: 'Delivered', icon: <FaBox />, desc: 'Arrived at your door' },
-            { id: 'collected', label: isPaid ? 'Payment Collected' : 'COD Due on Arrival', icon: <FaCheckCircle />, desc: isPaid ? 'Verified by courier' : 'Pay cash upon delivery' }
+            { id: 'collected', label: isPaid ? 'Payment Settled' : 'Payment on Delivery', icon: <FaCheckCircle />, desc: isPaid ? 'Verified by courier' : 'Pay cash upon arrival' }
         ];
-
         if (fStatus === 'delivered') {
             currentStatusIndex = isPaid ? 4 : 3;
         } else if (fStatus === 'shipped') {
@@ -246,271 +447,559 @@ const OrderTracking = () => {
         } else {
             currentStatusIndex = 0;
         }
+    } else {
+        // Paid (M-Pesa STK, Card, or Verified Paybill)
+        progressSteps = [
+            { id: 'placed', label: 'Order Placed', icon: <FaCoffee />, desc: 'Highland beans reserved' },
+            { id: 'verified', label: 'Payment Confirmed', icon: <FaCheckCircle />, desc: isPaid ? `Receipt #${cleanReceiptNo}` : 'Bank M-Pesa verified' },
+            { id: 'roasting', label: 'Roasting & Packaging', icon: <FaWarehouse />, desc: 'Batch roasting in Bomet' },
+            { id: 'shipping', label: 'Out for Delivery', icon: <FaTruck />, desc: 'Highland courier dispatch' },
+            { id: 'delivered', label: 'Delivered', icon: <FaBox />, desc: 'Arrived at your door' }
+        ];
+        if (fStatus === 'delivered') {
+            currentStatusIndex = 4;
+        } else if (fStatus === 'shipped') {
+            currentStatusIndex = 3;
+        } else if (fStatus === 'packed') {
+            currentStatusIndex = 2;
+        } else {
+            // Paid and confirmed — actively being roasted / packaged
+            currentStatusIndex = 2;
+        }
     }
 
-    const containerVariants = {
-        hidden: { opacity: 0, y: 15 },
-        visible: {
-            opacity: 1,
-            y: 0,
-            transition: {
-                duration: 0.45,
-                staggerChildren: 0.08
-            }
-        }
-    };
-
-    const itemVariants = {
-        hidden: { opacity: 0, y: 10 },
-        visible: { opacity: 1, y: 0 }
-    };
-
     return (
-        <motion.div
-            className="ot-wrapper"
-            initial="hidden"
-            animate="visible"
-            variants={containerVariants}
-        >
-            {/* Dynamic Header */}
-            <header className="ot-header">
-                <div className="ot-header-nav">
-                    <Link to="/account" className="ot-back-link">
-                        <FaChevronLeft className="ot-back-icon" /> <span>Back to Account</span>
-                    </Link>
+        <div className="ot-hub-wrapper">
+            {/* Top Navigation Bar */}
+            <div className="ot-top-bar">
+                <Link to="/" className="ot-nav-back">
+                    <FaChevronLeft /> <span>Back to Shop</span>
+                </Link>
+
+                <div className="ot-top-bar-right">
+                    <div className="ot-live-indicator" title="Connected to Rerendet Farm dispatch real-time stream">
+                        <span className="ot-live-dot" />
+                        <span>Live Dispatch Sync</span>
+                    </div>
+
+                    {(isPaid || order.receipt?.receiptNumber) && (
+                        <a
+                            href={receiptUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="ot-quick-receipt-link"
+                        >
+                            <FaFileAlt /> <span>Official Receipt (PDF)</span>
+                        </a>
+                    )}
+                </div>
+            </div>
+
+            {/* Main Hero Header */}
+            <header className="ot-hub-hero">
+                <div className="ot-hero-kicker">RERENDET HIGHLAND ROASTERY · BOMET, KENYA</div>
+
+                <div className="ot-hero-headline-row">
+                    <div className="ot-hero-text">
+                        <h1 className="ot-hero-greeting">
+                            {isCancelled
+                                ? `Order #${order.orderNumber} Cancelled`
+                                : isExpired
+                                    ? `Order #${order.orderNumber} Expired`
+                                    : isPaid
+                                        ? `Thank you, ${customerFirstName}! Your roast is in progress.`
+                                        : isPaybillUnpaid
+                                            ? `Thank you, ${customerFirstName}! Order Reserved.`
+                                            : `Thank you, ${customerFirstName}! Order Confirmed.`}
+                        </h1>
+                        <p className="ot-hero-sub">
+                            {isCancelled
+                                ? 'This order has been cancelled and fresh highland beans returned to roastery inventory.'
+                                : isExpired
+                                    ? 'The 24-hour reservation window expired. Beans have been released back to fresh inventory.'
+                                    : isPaid
+                                        ? 'Your payment is confirmed. Our roastmasters are batch-roasting and packing your fresh highland coffee in Bomet.'
+                                        : isPaybillUnpaid
+                                            ? `Your highland coffee is safely reserved. Complete your DTB Paybill payment below to initiate roasting.`
+                                            : 'Your cash on delivery order has been logged and is scheduled for farm preparation.'}
+                        </p>
+                    </div>
+
+                    {/* Prominent Status Pill */}
+                    <div className={`ot-hero-status-pill ${isCancelled ? 'cancelled' : isExpired ? 'expired' : isPaybillUnpaid ? (isReported ? 'reported' : 'pending') : fStatus === 'delivered' ? 'delivered' : 'paid'}`}>
+                        {isCancelled ? (
+                            <><span>✕</span> Cancelled</>
+                        ) : isExpired ? (
+                            <><FaClock /> Reservation Expired</>
+                        ) : isPaybillUnpaid ? (
+                            isReported ? <><FaCheckCircle /> Verification In Progress</> : <><FaClock /> Awaiting Paybill Payment</>
+                        ) : fStatus === 'delivered' ? (
+                            <><FaCheckCircle /> Package Delivered</>
+                        ) : fStatus === 'shipped' ? (
+                            <><FaTruck /> Out for Delivery</>
+                        ) : (
+                            <><FaCheckCircle /> Payment Confirmed</>
+                        )}
+                    </div>
                 </div>
 
-                <div className="ot-header-hero">
-                    <motion.h1 variants={itemVariants} className="ot-hero-title">
-                        {isCancelled ? 'Order Details (Cancelled)' : isExpired ? 'Order Expired' : 'Order Fulfillment Journey'}
-                    </motion.h1>
+                {/* Meta Identifiers Bar */}
+                <div className="ot-hero-meta-bar">
+                    <div className="ot-meta-chip">
+                        <span className="ot-meta-chip-label">ORDER</span>
+                        <strong className="ot-meta-chip-val">#{order.orderNumber}</strong>
+                    </div>
 
-                    <motion.div variants={itemVariants} className="ot-order-id-badges">
-                        <div className="ot-badge-order">
-                            <span className="ot-badge-label">ORDER</span>
-                            <span className="ot-badge-val">#{order.orderNumber}</span>
-                        </div>
-                        {order.trackingNumber && (
-                            <div
-                                className="ot-badge-tracking"
-                                onClick={handleCopyTracking}
-                                role="button"
-                                tabIndex={0}
-                                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleCopyTracking(); }}
-                                title="Click to copy waybill tracking number"
-                            >
-                                <span className="ot-badge-label">WAYBILL</span>
-                                <span className="ot-badge-val">{order.trackingNumber}</span>
-                                <span className="ot-copy-pill">
-                                    {copiedTracking ? <span className="ot-copied-txt"><FaCheck /> Copied</span> : <FaCopy />}
-                                </span>
-                            </div>
-                        )}
-                    </motion.div>
+                    {order.trackingNumber && (
+                        <button
+                            type="button"
+                            className="ot-meta-chip clickable"
+                            onClick={handleCopyTracking}
+                            title="Click to copy tracking code"
+                        >
+                            <span className="ot-meta-chip-label">TRACKING CODE</span>
+                            <strong className="ot-meta-chip-val">{order.trackingNumber}</strong>
+                            <span className="ot-chip-action">
+                                {copiedTracking ? <span className="ot-copied-pill"><FaCheck /> Copied</span> : <FaCopy />}
+                            </span>
+                        </button>
+                    )}
+
+                    <div className="ot-meta-chip">
+                        <FaMapMarkerAlt className="ot-chip-icon" />
+                        <span>Delivery to <strong>{deliveryTown}, {deliveryCounty}</strong></span>
+                    </div>
+
+                    <div className="ot-meta-chip">
+                        <FaCalendarAlt className="ot-chip-icon" />
+                        <span>Est. 2–3 business days</span>
+                    </div>
                 </div>
             </header>
 
-            <div className="ot-main-container">
-
-                {/* Cancelled Order Banner */}
-                {isCancelled && (
-                    <motion.div variants={itemVariants} className="ot-expired-banner" style={{ borderColor: '#FECACA', background: '#FEF2F2' }}>
-                        <div className="ot-expired-icon" style={{ background: '#FEE2E2', color: '#DC2626' }}>✕</div>
-                        <h3 style={{ color: '#991B1B' }}>This Order Has Been Cancelled</h3>
-                        <p style={{ color: '#7F1D1D' }}>
+            {/* Cancelled Banner */}
+            {isCancelled && (
+                <div className="ot-alert-card danger">
+                    <div className="ot-alert-icon">✕</div>
+                    <div className="ot-alert-body">
+                        <h3>Order Cancelled</h3>
+                        <p>
                             {order.cancellationReason && order.cancellationReason !== 'other' && order.cancellationReason !== 'changed_mind'
                                 ? `Order #${order.orderNumber} was cancelled (${order.cancellationReason.replace(/_/g, ' ')}).`
                                 : `Order #${order.orderNumber} has been cancelled.`}
-                            {' Any fresh highland beans reserved for this order have been returned to our inventory.'}
-                            {order.paymentStatus === 'refunded' && ' If this order was paid, your refund or store credit has been processed.'}
+                            {order.paymentStatus === 'refunded' && ' If previously paid, your refund or store credit has been processed.'}
                         </p>
-                        <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', flexWrap: 'wrap', marginTop: '16px' }}>
-                            <Link to="/#coffee-shop" className="ot-reorder-btn" style={{ background: '#991B1B', color: '#FFFFFF' }}>
-                                Browse Coffee Shop &amp; Reorder
-                            </Link>
-                            <Link to="/account?tab=orders" className="ot-reorder-btn" style={{ background: '#475569', color: '#FFFFFF' }}>
-                                Back to My Orders
-                            </Link>
+                        <div className="ot-alert-actions">
+                            <Link to="/#coffee-shop" className="ot-btn primary">Browse Coffee Shop &amp; Reorder</Link>
                         </div>
-                    </motion.div>
-                )}
+                    </div>
+                </div>
+            )}
 
-                {/* Expired Order Banner */}
-                {isExpired && (
-                    <motion.div variants={itemVariants} className="ot-expired-banner">
-                        <div className="ot-expired-icon">⏳</div>
-                        <h3>Order Expired</h3>
+            {/* Expired Banner */}
+            {isExpired && (
+                <div className="ot-alert-card warning">
+                    <div className="ot-alert-icon">⏳</div>
+                    <div className="ot-alert-body">
+                        <h3>Reservation Window Expired</h3>
                         <p>
-                            This order was not paid within the 24-hour reservation window and has expired. Reserved items have been returned to our fresh roastery inventory.
+                            This order was not settled within the 24-hour hold window. Reserved coffee bags have been returned to our fresh roastery stock.
                         </p>
-                        <Link to="/#coffee-shop" className="ot-reorder-btn">
-                            Browse Coffee Shop &amp; Reorder
-                        </Link>
-                    </motion.div>
-                )}
-
-                {/* Unpaid Paybill Instructions & Reporting Action */}
-                {isPaybillUnpaid && (
-                    <motion.div variants={itemVariants} className="ot-paybill-instructions-card">
-                        <div className="ot-paybill-header">
-                            <FaClock style={{ color: isReported ? '#10b981' : '#f59e0b', fontSize: '20px' }} />
-                            <h3>{isReported ? 'Payment Reported — Awaiting Admin Verification' : 'Awaiting M-Pesa Paybill Payment'}</h3>
+                        <div className="ot-alert-actions">
+                            <Link to="/#coffee-shop" className="ot-btn primary">Browse Fresh Coffee</Link>
                         </div>
-                        <p style={{ margin: '0 0 10px', color: '#475569', fontSize: '14px' }}>
-                            {isReported
-                                ? 'We have received your payment submission! Our finance team is currently verifying your M-Pesa transaction.'
-                                : 'Your fresh beans are reserved! Follow the simple steps below to complete your payment via M-Pesa Paybill:'}
-                        </p>
-                        <div className="ot-paybill-steps">
-                            <div>1. Go to <strong>M-Pesa</strong> &rarr; Select <strong>Lipa na M-Pesa</strong> &rarr; <strong>Paybill</strong></div>
-                            <div>2. Business Number (Paybill): <strong style={{ fontFamily: 'monospace', fontSize: '15px' }}>{paybillNumber}</strong> <span style={{ fontSize: '13px', color: '#64748B' }}>(Paybill Name: <strong style={{ color: '#0F172A' }}>Rerendet Farm</strong>)</span></div>
-                            <div>3. Account Number: <strong style={{ fontFamily: 'monospace', fontSize: '15px' }}>{paybillAccount}</strong> <span style={{ fontSize: '13px', color: '#64748B' }}>(Reference: <strong>{order.orderNumber}</strong>)</span></div>
-                            <div>4. Amount: <strong style={{ color: '#ea580c', fontSize: '15px' }}>KES {order.total?.toLocaleString()}</strong></div>
-                            <div>5. Enter your M-Pesa PIN and press Send</div>
-                        </div>
+                    </div>
+                </div>
+            )}
 
-                        {/* Interactive "I've made the payment" Action */}
-                        {!isReported ? (
-                            <div style={{ marginTop: '16px', padding: '16px', background: '#F8FAFC', borderRadius: '12px', border: '1px solid #E2E8F0' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                                    <span style={{ fontSize: '13.5px', color: '#1E293B', fontWeight: 600 }}>Already sent your payment?</span>
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowReportForm(prev => !prev)}
-                                        style={{ background: '#0F172A', color: '#FFFFFF', border: 'none', padding: '8px 16px', borderRadius: '8px', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}
-                                    >
-                                        {showReportForm ? 'Close Form' : "I've made the payment"}
-                                    </button>
+            {/* Dashboard Two-Column Grid */}
+            <div className="ot-dashboard-grid">
+
+                {/* Left / Primary Column */}
+                <div className="ot-col-main">
+
+                    {/* 1. Fulfillment Journey Card */}
+                    {!isCancelled && !isExpired && (
+                        <section className="ot-card ot-journey-card">
+                            <div className="ot-card-header">
+                                <div>
+                                    <h2 className="ot-card-title">Roastery to Doorstep Journey</h2>
+                                    <p className="ot-card-subtitle">Live fulfillment milestones from our estate in Bomet</p>
                                 </div>
-
-                                {showReportForm && (
-                                    <form onSubmit={handleReportPayment} style={{ marginTop: '14px' }}>
-                                        <div style={{ marginBottom: '10px' }}>
-                                            <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
-                                                M-Pesa Confirmation Code <span style={{ color: '#EF4444' }}>*</span>
-                                            </label>
-                                            <input
-                                                type="text"
-                                                placeholder="e.g. QKH7123456"
-                                                value={reportMpesaCode}
-                                                onChange={e => setReportMpesaCode(e.target.value.toUpperCase())}
-                                                required
-                                                style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '13.5px', fontFamily: 'monospace' }}
-                                            />
-                                        </div>
-                                        <div style={{ marginBottom: '12px' }}>
-                                            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#475569', marginBottom: '4px' }}>
-                                                Notes (Optional)
-                                            </label>
-                                            <input
-                                                type="text"
-                                                placeholder="e.g. Sent from 0712345678"
-                                                value={reportNotes}
-                                                onChange={e => setReportNotes(e.target.value)}
-                                                style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '13.5px' }}
-                                            />
-                                        </div>
-                                        <button
-                                            type="submit"
-                                            disabled={submittingReport}
-                                            style={{ background: '#10B981', color: '#FFFFFF', border: 'none', padding: '9px 20px', borderRadius: '8px', fontSize: '13px', fontWeight: 700, cursor: 'pointer' }}
-                                        >
-                                            {submittingReport ? 'Submitting...' : 'Submit Payment Report'}
-                                        </button>
-                                    </form>
-                                )}
-                            </div>
-                        ) : (
-                            <div style={{ marginTop: '14px', padding: '12px 16px', background: '#F0FDF4', borderRadius: '10px', border: '1px solid #BBF7D0', display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                <FaCheckCircle style={{ color: '#16A34A', fontSize: '18px' }} />
-                                <span style={{ fontSize: '13px', color: '#166534', fontWeight: 600 }}>
-                                    Payment Report Logged {order.paymentReporting?.mpesaCode ? `(${order.paymentReporting.mpesaCode})` : ''}. Awaiting bank verification.
+                                <span className="ot-journey-sync-badge">
+                                    <span className="ot-sync-ping" /> Real-time
                                 </span>
                             </div>
-                        )}
 
-                        <div style={{ marginTop: '16px', display: 'flex', gap: '14px', flexWrap: 'wrap', alignItems: 'center' }}>
-                            <a
-                                href={`https://wa.me/${whatsappNumber}?text=${encodeURIComponent(
-                                    `Hello Rerendet Coffee, I am following up on Order #${order.orderNumber} (KES ${order.total?.toLocaleString()}). Customer: ${order.shippingAddress?.firstName || 'Customer'}.`
-                                )}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="ot-whatsapp-pay-btn"
-                            >
-                                <FaWhatsapp style={{ fontSize: '18px' }} /> WhatsApp Concierge (Optional)
-                            </a>
-                            <span style={{ fontSize: '12.5px', color: '#b45309' }}>
-                                ⏳ Order is confirmed once admin verifies bank/SMS record. Unpaid orders expire after 24h.
-                            </span>
-                        </div>
-                    </motion.div>
-                )}
+                            <div className="ot-stepper-flow">
+                                {progressSteps.map((step, index) => {
+                                    const isCompleted = index < currentStatusIndex || (!isPaybillUnpaid && fStatus === 'delivered');
+                                    const isActive = index === currentStatusIndex && !isExpired && (isPaybillUnpaid || fStatus !== 'delivered');
 
-                {/* Digital Payment Receipt Card (When Verified/Paid ONLY) */}
-                {(isPaid && order.receipt?.receiptNumber) && (
-                    <motion.div variants={itemVariants} className="ot-paybill-instructions-card" style={{ borderColor: '#BBF7D0', background: '#F0FDF4' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                <div style={{ width: '42px', height: '42px', borderRadius: '50%', background: '#DCFCE7', color: '#16A34A', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '20px' }}>
-                                    <FaFileAlt />
-                                </div>
-                                <div>
-                                    <h4 style={{ margin: 0, fontSize: '16px', color: '#166534', fontWeight: 800 }}>Official Digital Payment Receipt</h4>
-                                    <span style={{ fontSize: '13px', color: '#475569' }}>
-                                        Receipt #{order.receipt.receiptNumber} • {order.paymentMethod === 'cod' ? 'Cash on Delivery Settled' : 'Bank M-Pesa Verified'}
-                                    </span>
-                                </div>
+                                    return (
+                                        <div
+                                            key={step.id}
+                                            className={`ot-step-node ${isCompleted ? 'completed' : ''} ${isActive ? 'active' : ''}`}
+                                        >
+                                            <div className="ot-step-rail">
+                                                <div className="ot-step-marker">
+                                                    {isCompleted ? <FaCheck /> : step.icon}
+                                                </div>
+                                                {index < progressSteps.length - 1 && (
+                                                    <div className="ot-step-track">
+                                                        <div
+                                                            className="ot-step-track-fill"
+                                                            style={{ width: isCompleted ? '100%' : '0%' }}
+                                                        />
+                                                    </div>
+                                                )}
+                                            </div>
+                                            <div className="ot-step-content">
+                                                <div className="ot-step-name">{step.label}</div>
+                                                <div className="ot-step-desc">{step.desc}</div>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
                             </div>
+                        </section>
+                    )}
 
-                            <a
-                                href={`/api/orders/${order._id || order.orderNumber}/receipt`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="ot-whatsapp-pay-btn"
-                                style={{ background: '#166534', textDecoration: 'none' }}
-                            >
-                                <FaFileAlt style={{ fontSize: '15px' }} /> Download PDF Receipt
-                            </a>
-                        </div>
-                    </motion.div>
-                )}
+                    {/* 2. Unpaid Paybill Instructions Card (Only when Unpaid) */}
+                    {isPaybillUnpaid && (
+                        <section className="ot-card ot-paybill-action-card">
+                            {isReported ? (
+                                <div className="ot-reported-callout" style={{ padding: '1.2rem 1.4rem' }}>
+                                    <div className="ot-paybill-icon-wrap" style={{ background: '#FEF3C7', color: '#B45309', borderRadius: '50%', padding: '0.6rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                        <FaClock size={20} />
+                                    </div>
+                                    <div style={{ flex: 1 }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.4rem', marginBottom: '0.25rem' }}>
+                                            <h3 className="ot-card-title" style={{ margin: 0, fontSize: '1rem', color: '#92400E' }}>
+                                                Payment Verification In Progress
+                                            </h3>
+                                            {order.paymentReporting?.mpesaCode && (
+                                                <span style={{
+                                                    background: '#FEF08A',
+                                                    color: '#854D0E',
+                                                    padding: '2px 8px',
+                                                    borderRadius: '6px',
+                                                    fontSize: '0.78rem',
+                                                    fontWeight: 800,
+                                                    fontFamily: 'monospace',
+                                                    letterSpacing: '0.5px'
+                                                }}>
+                                                    Code: {order.paymentReporting.mpesaCode}
+                                                </span>
+                                            )}
+                                        </div>
+                                        <p style={{ margin: 0, fontSize: '0.84rem', color: '#78350F', lineHeight: 1.5 }}>
+                                            Our finance team is verifying your DTB transaction against bank statements. Your fresh beans are safely reserved.
+                                        </p>
+                                    </div>
+                                </div>
+                            ) : (
+                                <>
+                                    {/* Rejected Code Alert Banner (Live via SSE or on load) */}
+                                    {hasRejectedCode && (
+                                        <div
+                                            role="alert"
+                                            style={{
+                                                background: '#FEF2F2',
+                                                border: '1px solid #FECACA',
+                                                borderRadius: '12px',
+                                                padding: '1rem 1.2rem',
+                                                marginBottom: '1.25rem',
+                                                color: '#991B1B'
+                                            }}
+                                        >
+                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.35rem' }}>
+                                                <strong style={{ fontSize: '0.95rem', display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                                                    <FaExclamationTriangle /> Action Required: M-Pesa Code Not Verified
+                                                </strong>
+                                                <span
+                                                    style={{
+                                                        background: '#FEE2E2',
+                                                        color: '#991B1B',
+                                                        border: '1px solid #FCA5A5',
+                                                        padding: '2px 10px',
+                                                        borderRadius: '999px',
+                                                        fontSize: '0.76rem',
+                                                        fontWeight: 800
+                                                    }}
+                                                >
+                                                    {attemptsRemaining} {attemptsRemaining === 1 ? 'attempt' : 'attempts'} remaining
+                                                </span>
+                                            </div>
+                                            <p style={{ margin: 0, fontSize: '0.84rem', color: '#7F1D1D', lineHeight: 1.5 }}>
+                                                Code <strong style={{ fontFamily: 'monospace', letterSpacing: '0.5px' }}>{lastRejectedCode}</strong>:{' '}
+                                                {lastRejectionReason || 'Could not be found on our DTB Paybill statement. Please check your M-Pesa SMS and enter the correct code below, or pay directly via M-Pesa Prompt.'}
+                                            </p>
+                                        </div>
+                                    )}
 
-                {/* Customer Package Delivery Confirmation Box */}
-                {!isCancelled && !isExpired && (order.fulfillmentStatus === 'shipped' || order.customerDeliveredConfirmed) && (
-                    <motion.div
-                        variants={itemVariants}
-                        className="ot-paybill-instructions-card"
-                        style={{
-                            borderColor: order.customerDeliveredConfirmed ? '#BBF7D0' : '#FDE68A',
-                            background: order.customerDeliveredConfirmed ? '#F0FDF4' : '#FFFBEB',
-                            marginBottom: '18px'
-                        }}
-                    >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                <div style={{
-                                    width: '42px',
-                                    height: '42px',
-                                    borderRadius: '50%',
-                                    background: order.customerDeliveredConfirmed ? '#DCFCE7' : '#FEF3C7',
-                                    color: order.customerDeliveredConfirmed ? '#16A34A' : '#D97706',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    fontSize: '20px'
-                                }}>
+                                    <div className="ot-paybill-action-header">
+                                        <div className="ot-paybill-icon-wrap">
+                                            <FaClock />
+                                        </div>
+                                        <div>
+                                            <h3 className="ot-card-title">
+                                                {hasRejectedCode ? 'Complete or Update Payment' : 'DTB Paybill Payment Instructions'}
+                                            </h3>
+                                            <p className="ot-card-subtitle">
+                                                {hasRejectedCode
+                                                    ? 'Enter the correct M-Pesa code below, or pay instantly with an M-Pesa PIN prompt on your phone.'
+                                                    : 'Your beans are reserved! Complete payment to begin artisan batch roasting.'}
+                                            </p>
+                                        </div>
+                                    </div>
+
+                                    <div className="ot-paybill-specs-grid">
+                                        <div className="ot-spec-box">
+                                            <span className="ot-spec-label">Business No. (Paybill)</span>
+                                            <strong className="ot-spec-val">{paybillNumber}</strong>
+                                            <span className="ot-spec-sub">Diamond Trust Bank (DTB)</span>
+                                        </div>
+
+                                        <div className="ot-spec-box highlight">
+                                            <span className="ot-spec-label">Account No.</span>
+                                            <div className="ot-account-copy-row">
+                                                <strong className="ot-spec-val">{paybillAccount}</strong>
+                                                <button
+                                                    type="button"
+                                                    className="ot-copy-btn"
+                                                    onClick={handleCopyAccount}
+                                                    title="Copy DTB Account Number"
+                                                >
+                                                    {copiedAccount ? 'Copied!' : 'Copy'}
+                                                </button>
+                                            </div>
+                                            <span className="ot-spec-sub">Rerendet Farm DTB</span>
+                                        </div>
+
+                                        <div className="ot-spec-box">
+                                            <span className="ot-spec-label">Reference / Order No.</span>
+                                            <div className="ot-account-copy-row">
+                                                <strong className="ot-spec-val">{order.orderNumber}</strong>
+                                                <button
+                                                    type="button"
+                                                    className="ot-copy-btn"
+                                                    onClick={handleCopyOrderNumber}
+                                                    title="Copy Order Number"
+                                                >
+                                                    {copiedOrderNum ? 'Copied!' : 'Copy'}
+                                                </button>
+                                            </div>
+                                            <span className="ot-spec-sub notice">Enter in M-Pesa Remarks</span>
+                                        </div>
+
+                                        <div className="ot-spec-box">
+                                            <span className="ot-spec-label">Amount Due</span>
+                                            <strong className="ot-spec-val gold">
+                                                KES {(order.outstandingBalance !== undefined ? order.outstandingBalance : order.total)?.toLocaleString()}
+                                            </strong>
+                                            <span className="ot-spec-sub">
+                                                {isPartial ? 'Remaining Balance' : 'Full Order Total'}
+                                            </span>
+                                        </div>
+                                    </div>
+
+                                    {/* Option A: Payment Code Submission */}
+                                    <div className="ot-report-panel">
+                                        <div className="ot-report-trigger-row">
+                                            <div>
+                                                <strong className="ot-report-prompt">
+                                                    {hasRejectedCode ? 'Option 1: Enter Correct M-Pesa Confirmation Code' : 'Already sent your M-Pesa payment?'}
+                                                </strong>
+                                                <p className="ot-report-help">
+                                                    {hasRejectedCode
+                                                        ? 'Check your M-Pesa confirmation SMS carefully and paste the 10-character transaction code.'
+                                                        : 'Submit your M-Pesa transaction code to fast-track verification.'}
+                                                </p>
+                                            </div>
+                                            {!hasRejectedCode && (
+                                                <button
+                                                    type="button"
+                                                    className="ot-btn secondary sm"
+                                                    onClick={() => setShowReportForm(prev => !prev)}
+                                                >
+                                                    {showReportForm ? 'Close Form' : "I've Made The Payment"}
+                                                </button>
+                                            )}
+                                        </div>
+
+                                        {(showReportForm || hasRejectedCode) && (
+                                            <form onSubmit={handleReportPayment} className="ot-report-form">
+                                                <div className="ot-input-field">
+                                                    <label>M-Pesa Confirmation Code <span className="req">*</span></label>
+                                                    <input
+                                                        type="text"
+                                                        placeholder="e.g. QKH7123456"
+                                                        value={reportMpesaCode}
+                                                        onChange={e => setReportMpesaCode(e.target.value.toUpperCase())}
+                                                        required
+                                                    />
+                                                </div>
+                                                <div className="ot-input-field">
+                                                    <label>Phone or Notes (Optional)</label>
+                                                    <input
+                                                        type="text"
+                                                        placeholder="e.g. Sent from 0712345678"
+                                                        value={reportNotes}
+                                                        onChange={e => setReportNotes(e.target.value)}
+                                                    />
+                                                </div>
+                                                <button
+                                                    type="submit"
+                                                    disabled={submittingReport || attemptsRemaining <= 0}
+                                                    className="ot-btn primary"
+                                                >
+                                                    {submittingReport
+                                                        ? 'Submitting...'
+                                                        : hasRejectedCode
+                                                            ? 'Submit Corrected M-Pesa Code'
+                                                            : 'Submit Payment Code for Verification'}
+                                                </button>
+                                            </form>
+                                        )}
+                                    </div>
+
+                                    {/* Option B: Instant M-Pesa STK Push Prompt */}
+                                    <div
+                                        style={{
+                                            marginTop: '1rem',
+                                            padding: '1rem 1.15rem',
+                                            borderRadius: '12px',
+                                            background: '#F8FAFC',
+                                            border: '1px solid #E2E8F0'
+                                        }}
+                                    >
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', marginBottom: '0.35rem' }}>
+                                            <FaMobileAlt style={{ color: '#15803D' }} />
+                                            <strong style={{ fontSize: '0.9rem', color: '#0F172A' }}>
+                                                {hasRejectedCode ? "Option 2: Haven't paid yet? Pay via Instant M-Pesa Prompt" : 'Prefer an Instant M-Pesa PIN Prompt instead?'}
+                                            </strong>
+                                        </div>
+                                        <p style={{ margin: '0 0 0.75rem', fontSize: '0.8rem', color: '#64748B' }}>
+                                            Get an automatic M-Pesa prompt on your phone for{' '}
+                                            <strong>KES {(order.outstandingBalance !== undefined ? order.outstandingBalance : order.total)?.toLocaleString()}</strong>{' '}
+                                            — instant receipt, no manual code needed.
+                                        </p>
+
+                                        {stkState === 'waiting' ? (
+                                            <div style={{ padding: '0.9rem 1.1rem', borderRadius: '10px', background: '#ECFDF5', border: '1px solid #A7F3D0', color: '#065F46', fontSize: '0.84rem' }}>
+                                                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+                                                    <div style={{ flex: 1, minWidth: '220px' }}>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+                                                            <FaSync className="om-spin" style={{ color: '#059669', fontSize: '12px' }} />
+                                                            <strong style={{ color: '#065F46' }}>Prompt sent to {stkPhone || 'your phone'}!</strong>
+                                                        </div>
+                                                        <p style={{ margin: '0 0 6px', fontSize: '0.8rem', color: '#047857' }}>
+                                                            Enter your M-Pesa PIN when prompted. This page will update automatically once verified.
+                                                        </p>
+                                                        <span style={{ fontSize: '0.75rem', color: '#6B7280', display: 'block' }}>
+                                                            Didn't receive the prompt? Please pay via DTB Paybill <strong>{paybillNumber}</strong> (Account No: <strong>{paybillAccount}</strong> &bull; Ref: {order.orderNumber}) and enter the code in Option 1 above.
+                                                        </span>
+                                                    </div>
+                                                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => { setStkState('idle'); setStkMessage(''); }}
+                                                            style={{ background: '#FFFFFF', border: '1px solid #CBD5E1', color: '#334155', borderRadius: '6px', padding: '5px 10px', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}
+                                                        >
+                                                            Enter Code Instead
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={handlePayViaStkPrompt}
+                                                            style={{ background: '#059669', border: 'none', color: '#FFFFFF', borderRadius: '6px', padding: '5px 10px', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}
+                                                        >
+                                                            Resend Prompt
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        ) : stkState === 'error' ? (
+                                            <div style={{ padding: '0.85rem 1rem', borderRadius: '10px', background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', fontSize: '0.84rem', marginBottom: '0.75rem' }}>
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                                                    <span>{stkMessage || 'Could not send M-Pesa prompt.'}</span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => { setStkState('idle'); setStkMessage(''); }}
+                                                        style={{ background: '#FFFFFF', border: '1px solid #FECACA', color: '#DC2626', borderRadius: '6px', padding: '4px 8px', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}
+                                                    >
+                                                        Dismiss
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        ) : null}
+
+                                        {stkState !== 'waiting' && (
+                                            <form onSubmit={handlePayViaStkPrompt} style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                                <input
+                                                    type="tel"
+                                                    value={stkPhone}
+                                                    onChange={e => setStkPhone(e.target.value)}
+                                                    placeholder="Safaricom number e.g. 0712345678"
+                                                    style={{
+                                                        flex: '1 1 200px',
+                                                        padding: '0.6rem 0.85rem',
+                                                        borderRadius: '8px',
+                                                        border: '1px solid #CBD5E1',
+                                                        fontSize: '0.88rem',
+                                                        background: '#FFFFFF',
+                                                        color: '#0F172A'
+                                                    }}
+                                                />
+                                                <button
+                                                    type="submit"
+                                                    disabled={stkState === 'sending'}
+                                                    style={{
+                                                        padding: '0.6rem 1.15rem',
+                                                        borderRadius: '8px',
+                                                        border: 'none',
+                                                        background: '#18181B',
+                                                        color: '#FFFFFF',
+                                                        fontWeight: 700,
+                                                        fontSize: '0.84rem',
+                                                        cursor: stkState === 'sending' ? 'not-allowed' : 'pointer',
+                                                        whiteSpace: 'nowrap'
+                                                    }}
+                                                >
+                                                    {stkState === 'sending'
+                                                        ? 'Sending Prompt...'
+                                                        : `Send M-Pesa Prompt (KES ${(order.outstandingBalance !== undefined ? order.outstandingBalance : order.total)?.toLocaleString()})`}
+                                                </button>
+                                            </form>
+                                        )}
+
+                                        {stkState === 'error' && stkMessage && (
+                                            <p style={{ margin: '0.5rem 0 0', fontSize: '0.8rem', color: '#DC2626', fontWeight: 600 }}>
+                                                {stkMessage}
+                                            </p>
+                                        )}
+                                    </div>
+                                </>
+                            )}
+                        </section>
+                    )}
+
+                    {/* 3. Customer Delivery Confirmation Prompt */}
+                    {!isCancelled && !isExpired && (order.fulfillmentStatus === 'shipped' || order.customerDeliveredConfirmed) && (
+                        <section className="ot-card ot-delivery-confirm-card">
+                            <div className="ot-confirm-content">
+                                <div className="ot-confirm-icon-box">
                                     <FaCheckCircle />
                                 </div>
                                 <div>
-                                    <h4 style={{ margin: 0, fontSize: '16px', color: order.customerDeliveredConfirmed ? '#166534' : '#92400E', fontWeight: 800 }}>
-                                        {order.customerDeliveredConfirmed ? 'Package Arrival Confirmed' : 'Has Your Package Arrived?'}
-                                    </h4>
-                                    <span style={{ fontSize: '13px', color: '#475569' }}>
+                                    <h3 className="ot-card-title">
+                                        {order.customerDeliveredConfirmed ? 'Package Arrival Confirmed' : 'Has Your Coffee Arrived?'}
+                                    </h3>
+                                    <p className="ot-card-subtitle">
                                         {order.customerDeliveredConfirmed
-                                            ? 'Thank you for confirming receipt. Enjoy your freshly roasted coffee!'
-                                            : 'Let our team know once your parcel arrives so we can finalize delivery.'}
-                                    </span>
+                                            ? 'Thank you for confirming receipt. Enjoy your fresh highland coffee!'
+                                            : 'Let our team know when your parcel arrives so we can finalize delivery records.'}
+                                    </p>
                                 </div>
                             </div>
 
@@ -519,209 +1008,213 @@ const OrderTracking = () => {
                                     type="button"
                                     onClick={handleConfirmDelivery}
                                     disabled={confirmingDelivery}
-                                    style={{
-                                        background: '#16A34A',
-                                        color: '#FFFFFF',
-                                        border: 'none',
-                                        padding: '10px 20px',
-                                        borderRadius: '8px',
-                                        fontSize: '13.5px',
-                                        fontWeight: 700,
-                                        cursor: 'pointer',
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '6px'
-                                    }}
+                                    className="ot-btn primary"
                                 >
                                     <FaCheck /> {confirmingDelivery ? 'Confirming...' : 'I Have Received My Coffee'}
                                 </button>
                             )}
-                        </div>
-                    </motion.div>
-                )}
+                        </section>
+                    )}
 
-                {/* Visual Journey - Progress Section */}
-                {!isCancelled && !isExpired && (
-                    <motion.section variants={itemVariants} className="ot-journey-section">
-                        <div className="ot-journey-header">
-                            <div className="ot-journey-titles">
-                                <h2>Fulfillment Journey</h2>
-                                <span className="ot-journey-subtitle">Real-time milestones from farm roast to delivery</span>
+                    {/* 4. Live Logistical Checkpoints (If events exist) */}
+                    {order.trackingHistory && order.trackingHistory.length > 0 && (
+                        <section className="ot-card ot-checkpoints-card">
+                            <div className="ot-card-header">
+                                <div>
+                                    <h3 className="ot-card-title">
+                                        <FaHistory className="ot-title-icon" /> Live Delivery Checkpoints
+                                    </h3>
+                                    <p className="ot-card-subtitle">Official courier scans and roastery logs</p>
+                                </div>
+                                <button
+                                    type="button"
+                                    className="ot-refresh-round"
+                                    onClick={() => fetchOrderDetails(false)}
+                                    title="Refresh tracking data"
+                                >
+                                    <FaSync />
+                                </button>
                             </div>
-                            <div className={`ot-status-badge ${isPaybillUnpaid ? (isReported ? 'processing' : 'pending') : isExpired ? 'returned' : fStatus}`}>
-                                <span className="ot-status-dot" />
+
+                            <div className="ot-checkpoints-timeline">
+                                <AnimatePresence mode="popLayout">
+                                    {order.trackingHistory.slice().reverse().map((event, idx) => (
+                                        <motion.div
+                                            key={idx}
+                                            className="ot-checkpoint-entry"
+                                            initial={{ opacity: 0, x: -10 }}
+                                            animate={{ opacity: 1, x: 0 }}
+                                            transition={{ delay: idx * 0.05 }}
+                                        >
+                                            <div className="ot-checkpoint-icon">
+                                                {getStatusIcon(event.status)}
+                                            </div>
+                                            <div className="ot-checkpoint-body">
+                                                <div className="ot-checkpoint-meta">
+                                                    <span className="ot-checkpoint-status">{getStatusLabel(event.status)}</span>
+                                                    <span className="ot-checkpoint-time">
+                                                        {new Date(event.timestamp).toLocaleString([], {
+                                                            month: 'short',
+                                                            day: 'numeric',
+                                                            hour: '2-digit',
+                                                            minute: '2-digit'
+                                                        })}
+                                                    </span>
+                                                </div>
+                                                <p className="ot-checkpoint-msg">{event.message}</p>
+                                                {event.location && (
+                                                    <div className="ot-checkpoint-loc">
+                                                        <FaMapMarkerAlt /> {event.location}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </motion.div>
+                                    ))}
+                                </AnimatePresence>
+                            </div>
+                        </section>
+                    )}
+                </div>
+
+                {/* Right / Sidebar Column */}
+                <div className="ot-col-sidebar">
+
+                    {/* Order Summary & Items */}
+                    <section className="ot-card ot-summary-box">
+                        <div className="ot-card-header">
+                            <h3 className="ot-card-title">Order Summary</h3>
+                            <span className="ot-items-badge">
+                                {order.items?.length || 0} {(order.items?.length === 1 ? 'item' : 'items')}
+                            </span>
+                        </div>
+
+                        <div className="ot-items-stack">
+                            {(order.items || []).map((item, idx) => (
+                                <div key={idx} className="ot-item-cell">
+                                    {item.image ? (
+                                        <img
+                                            src={item.image}
+                                            alt={item.name}
+                                            className="ot-item-thumb"
+                                            onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                        />
+                                    ) : (
+                                        <div className="ot-item-fallback"><FaCoffee /></div>
+                                    )}
+                                    <div className="ot-item-details">
+                                        <div className="ot-item-name">{item.name}</div>
+                                        <div className="ot-item-sub">
+                                            {item.size || 'Standard'}{item.grind ? ` · ${item.grind}` : ''} · Qty: {item.quantity || 1}
+                                        </div>
+                                    </div>
+                                    <div className="ot-item-price">
+                                        KES {((item.price || item.unitPrice || 0) * (item.quantity || 1)).toLocaleString()}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+
+                        {/* Price Breakdown */}
+                        <div className="ot-pricing-breakdown">
+                            <div className="ot-pricing-row">
+                                <span>Highland Delivery</span>
+                                <span>{order.shippingCost > 0 ? `KES ${order.shippingCost.toLocaleString()}` : 'Free'}</span>
+                            </div>
+                            {order.discountAmount > 0 && (
+                                <div className="ot-pricing-row discount">
+                                    <span>Special Discount</span>
+                                    <span>− KES {order.discountAmount.toLocaleString()}</span>
+                                </div>
+                            )}
+                            <div className="ot-pricing-row grand">
+                                <span>Total Amount</span>
+                                <strong className="ot-grand-total">KES {order.total?.toLocaleString()}</strong>
+                            </div>
+                        </div>
+
+                        {/* Payment Method & Receipt Status */}
+                        <div className="ot-payment-status-strip">
+                            <div className="ot-payment-method-tag">
+                                <span className="ot-pay-label">Payment Method:</span>
+                                <strong>
+                                    {order.paymentMethod === 'cod' ? 'Cash on Delivery' : isPaybill ? 'DTB Paybill (516600)' : 'M-Pesa STK Push'}
+                                </strong>
+                            </div>
+                            {isPaid && (
+                                <div className="ot-receipt-tag">
+                                    <FaReceipt /> Receipt #{cleanReceiptNo}
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Actions */}
+                        <div className="ot-summary-actions">
+                            {(isPaid || order.receipt?.receiptNumber) && (
+                                <a
+                                    href={receiptUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="ot-btn primary receipt-btn"
+                                >
+                                    <FaFileAlt /> Download Official Receipt (PDF)
+                                </a>
+                            )}
+                            <Link to="/#coffee-shop" className="ot-btn secondary shop-btn">
+                                Browse Coffee Shop
+                            </Link>
+                        </div>
+                    </section>
+
+                    {/* Delivery Destination Card */}
+                    <section className="ot-card ot-delivery-box">
+                        <div className="ot-card-header">
+                            <h3 className="ot-card-title">Delivery Destination</h3>
+                            <FaMapMarkerAlt className="ot-title-icon" />
+                        </div>
+                        <div className="ot-delivery-content">
+                            <strong className="ot-recipient-name">{customerFullName}</strong>
+                            {(order.shippingAddress?.phone || order.contact?.phone) && (
+                                <div className="ot-delivery-row">
+                                    <FaPhoneAlt className="ot-sub-icon" />
+                                    <span>{order.shippingAddress?.phone || order.contact?.phone}</span>
+                                </div>
+                            )}
+                            <div className="ot-delivery-row">
+                                <FaMapMarkerAlt className="ot-sub-icon" />
                                 <span>
-                                    {isExpired
-                                        ? 'Expired'
-                                        : isPaybillUnpaid
-                                            ? (isReported ? 'Payment Reported' : isPartial ? 'Partially Paid' : 'Awaiting Payment')
-                                            : fStatus === 'delivered'
-                                                ? 'Delivered'
-                                                : fStatus === 'shipped'
-                                                    ? 'Out for Delivery'
-                                                    : fStatus === 'packed'
-                                                        ? 'Ready for Dispatch'
-                                                        : 'Order Confirmed'}
+                                    {order.shippingAddress?.address ? `${order.shippingAddress.address}, ` : ''}
+                                    {deliveryTown}, {deliveryCounty}
                                 </span>
                             </div>
                         </div>
+                    </section>
 
-                        <div className="ot-stepper-container">
-                            {progressSteps.map((step, index) => {
-                                const isCompleted = index < currentStatusIndex || (!isPaybillPending && fStatus === 'delivered');
-                                const isActive = index === currentStatusIndex && !isExpired && (isPaybillPending || fStatus !== 'delivered');
-
-                                return (
-                                    <div key={step.id} className={`ot-step ${isCompleted ? 'completed' : ''} ${isActive ? 'active' : ''}`}>
-                                        <div className="ot-step-visual">
-                                            <div className="ot-step-circle">
-                                                {isCompleted ? <FaCheckCircle /> : step.icon}
-                                            </div>
-                                            {index < progressSteps.length - 1 && (
-                                                <div className="ot-step-connector">
-                                                    <div
-                                                        className="ot-connector-fill"
-                                                        style={{ width: isCompleted ? '100%' : '0%' }}
-                                                    />
-                                                </div>
-                                            )}
-                                        </div>
-                                        <div className="ot-step-info">
-                                            <div className="ot-step-label">{step.label}</div>
-                                            <div className="ot-step-desc">{step.desc}</div>
-                                        </div>
-                                    </div>
-                                );
-                            })}
+                    {/* Highland Roastery Concierge Card */}
+                    <section className="ot-card ot-concierge-box">
+                        <div className="ot-concierge-icon">
+                            <FaWhatsapp />
                         </div>
-                    </motion.section>
-                )}
-
-                {/* ── Order Items & Summary ── */}
-                <motion.section variants={itemVariants} className="ot-order-summary-card">
-                    <div className="ot-summary-header">
-                        <h3>Order Summary</h3>
-                        <span className="ot-summary-items-count">
-                            {order.items?.length || 0} {(order.items?.length === 1 ? 'item' : 'items')}
-                        </span>
-                    </div>
-
-                    <div className="ot-summary-items-list">
-                        {(order.items || []).map((item, idx) => (
-                            <div key={idx} className="ot-summary-item-row">
-                                {item.image && (
-                                    <img
-                                        src={item.image}
-                                        alt={item.name}
-                                        className="ot-summary-item-img"
-                                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                                    />
-                                )}
-                                <div className="ot-summary-item-info">
-                                    <div className="ot-summary-item-name">{item.name}</div>
-                                    <div className="ot-summary-item-meta">
-                                        {item.size || 'Standard'} · Qty: {item.quantity}
-                                    </div>
-                                </div>
-                                <div className="ot-summary-item-price">
-                                    KES {((item.price || 0) * (item.quantity || 1)).toLocaleString()}
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-
-                    <div className="ot-summary-totals">
-                        {order.shippingCost > 0 && (
-                            <div className="ot-summary-total-row">
-                                <span>Highland Delivery</span>
-                                <span>KES {order.shippingCost.toLocaleString()}</span>
-                            </div>
-                        )}
-                        {order.discountAmount > 0 && (
-                            <div className="ot-summary-total-row discount">
-                                <span>Special Discount</span>
-                                <span>− KES {order.discountAmount.toLocaleString()}</span>
-                            </div>
-                        )}
-                        <div className="ot-summary-total-row grand-total">
-                            <span>Total Amount</span>
-                            <strong>KES {order.total?.toLocaleString()}</strong>
+                        <div>
+                            <h4 className="ot-concierge-title">Direct Roastery Concierge</h4>
+                            <p className="ot-concierge-sub">
+                                Have questions regarding your roast date, grind preference, or dispatch timing?
+                            </p>
                         </div>
-                    </div>
-
-                    {/* Action buttons */}
-                    <div className="ot-summary-actions">
-                        <button
-                            type="button"
-                            className="ot-actions-btn"
-                            onClick={() => navigate(`/order-confirmation/${id || order?._id}`)}
+                        <a
+                            href={`https://wa.me/${whatsappNumber}?text=${encodeURIComponent(
+                                `Hello Rerendet Coffee, I'm checking in on Order #${order.orderNumber} (KES ${order.total?.toLocaleString()}) for ${customerFirstName}.`
+                            )}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="ot-btn whatsapp"
                         >
-                            <FaFileAlt />
-                            <span>Digital Receipt &amp; Invoice</span>
-                        </button>
-                        <Link to="/#coffee-shop" className="ot-secondary-btn">
-                            Browse Coffee Shop
-                        </Link>
-                    </div>
-                </motion.section>
-
-                {/* Logistical History — Only if actual checkpoints have been logged */}
-                {order.trackingHistory && order.trackingHistory.length > 0 && (
-                    <motion.section variants={itemVariants} className="ot-timeline-section" style={{ marginTop: '1.5rem' }}>
-                        <div className="ot-section-cap">
-                            <div className="ot-cap-titles">
-                                <h3><FaHistory className="ot-cap-icon" /> Live Delivery Checkpoints</h3>
-                                <span className="ot-cap-sub">Recorded event checkpoints</span>
-                            </div>
-                            <button className="ot-refresh-btn" onClick={() => fetchOrderDetails(false)} title="Refresh tracking updates">
-                                <FaSync />
-                            </button>
-                        </div>
-
-                        <div className="ot-timeline">
-                            <AnimatePresence mode="popLayout">
-                                {order.trackingHistory.slice().reverse().map((event, index) => (
-                                    <motion.div
-                                        key={index}
-                                        className="ot-timeline-item"
-                                        initial={{ opacity: 0, x: -10 }}
-                                        animate={{ opacity: 1, x: 0 }}
-                                        transition={{ delay: index * 0.05 }}
-                                    >
-                                        <div className="ot-timeline-marker">
-                                            <div className={`ot-marker-dot ${event.status?.toLowerCase()}`}>
-                                                {getStatusIcon(event.status)}
-                                            </div>
-                                        </div>
-                                        <div className="ot-timeline-content">
-                                            <div className="ot-timeline-header">
-                                                <span className="ot-event-tag">{getStatusLabel(event.status)}</span>
-                                                <span className="ot-event-date">
-                                                    {new Date(event.timestamp).toLocaleString([], {
-                                                        month: 'short',
-                                                        day: 'numeric',
-                                                        hour: '2-digit',
-                                                        minute: '2-digit'
-                                                    })}
-                                                </span>
-                                            </div>
-                                            <p className="ot-event-msg">{event.message}</p>
-                                            {event.location && (
-                                                <div className="ot-event-location">
-                                                    <FaMapMarkerAlt /> {event.location}
-                                                </div>
-                                            )}
-                                        </div>
-                                    </motion.div>
-                                ))}
-                            </AnimatePresence>
-                        </div>
-                    </motion.section>
-                )}
+                            <FaWhatsapp /> Chat with Roastery Concierge
+                        </a>
+                    </section>
+                </div>
             </div>
-        </motion.div>
+        </div>
     );
 };
 
 export default OrderTracking;
-

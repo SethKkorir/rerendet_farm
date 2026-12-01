@@ -59,49 +59,61 @@
 }
 
 [data-theme='dark'] {
-  /* --- Semantic Workspace (Dark Mode: Artisanal Roasted Mocha & Warm Cream — From Reference) --- */
-  --bg-home: #201104;
-  /* Deep roasted mocha canvas */
-  --bg-deep: #160b02;
-  /* Ultra-deep espresso backdrop */
-  --bg-surface: #341d0e;
-  /* Rich coffee surface (nav & panels) */
-  --bg-card: #2c180b;
-  /* Warm roasted chocolate card */
-  --bg-input: #1a0d03;
-  /* Dark roasted coffee well */
-  --bg-glass: rgba(44, 24, 11, 0.94);
-  /* Warm coffee glass */
-  --bg-overlay: rgba(22, 11, 2, 0.85);
+  color-scheme: dark;
+  /* --- Semantic Workspace (Cinematic Obsidian & Champagne Gold) --- */
+  --bg-home: #15161D;
+  /* Deep cinematic obsidian canvas */
+  --bg-deep: #101116;
+  /* Ultra-deep true black backdrop */
+  --bg-surface: #1E202A;
+  /* Elevated clean dark surface (nav & panels) */
+  --bg-card: #242634;
+  /* Clean elevated dark card */
+  --bg-input: #1A1C24;
+  /* Dark crisp input well */
+  --bg-glass: rgba(28, 30, 39, 0.94);
+  /* Cinematic obsidian glass */
+  --bg-overlay: rgba(16, 17, 22, 0.88);
 
-  --color-primary: #d8964e;
-  /* Warm golden caramel */
-  --color-primary-dark: #b87834;
-  --color-primary-light: #f0b573;
-  --color-accent: #7a4d29;
-  /* Roasted mocha brown pill accent */
+  --color-primary: #D4A359;
+  /* Radiant champagne gold */
+  --color-primary-dark: #B88538;
+  --color-primary-light: #F0CA85;
+  --color-accent: #27272A;
+  /* Clean neutral zinc pill accent */
 
-  --text-main: #fffaf5;
-  /* Warm milk foam cream white (100% visible) */
-  --text-muted: #dfccba;
-  /* Creamy latte milk dust (high contrast & clear) */
-  --text-dim: #bfa58f;
-  /* Hazelnut cream hints */
-  --text-on-dark: #fffaf5;
-  --text-gold: #d8964e;
-  /* High-luminance caramel gold */
+  --text-main: #FFFFFF;
+  /* 100% crisp luminous white */
+  --text-muted: #CBD5E1;
+  /* Clean readable slate-gray */
+  --text-dim: #94A3B8;
+  /* High contrast secondary metadata */
+  --text-on-dark: #FFFFFF;
+  --text-gold: #E5B869;
+  /* High-luminance champagne gold */
 
-  --border-light: rgba(216, 150, 78, 0.14);
-  --border-main: rgba(216, 150, 78, 0.24);
-  /* Clean, visible warm contours */
-  --border-strong: rgba(216, 150, 78, 0.5);
-  /* Glowing caramel border */
-  --border-glass: rgba(216, 150, 78, 0.2);
+  --border-light: rgba(255, 255, 255, 0.1);
+  --border-main: rgba(255, 255, 255, 0.15);
+  /* Clean, visible refined contours */
+  --border-strong: rgba(212, 163, 89, 0.45);
+  /* Refined champagne border */
+  --border-glass: rgba(255, 255, 255, 0.12);
 
-  --shadow-sm: 0 2px 6px rgba(10, 5, 1, 0.5);
-  --shadow-md: 0 6px 18px rgba(10, 5, 1, 0.65);
-  --shadow-lg: 0 16px 36px rgba(10, 5, 1, 0.8);
-  --shadow-premium: 0 25px 60px rgba(10, 5, 1, 0.9);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.6);
+  --shadow-premium: 0 25px 60px rgba(0, 0, 0, 0.7);
+}
+
+[data-theme='dark'] input,
+[data-theme='dark'] textarea,
+[data-theme='dark'] select {
+  color: #FFFFFF;
+}
+
+[data-theme='dark'] input::placeholder,
+[data-theme='dark'] textarea::placeholder {
+  color: #94A3B8;
 }
 
 /* --- Aliases for Backward Compatibility --- */
@@ -773,5 +785,35 @@ label {
     height: 52px !important;
     font-size: 1.3rem !important;
     border-radius: 8px;
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   GLOBAL MOBILE OVERFLOW & COLLISION GUARDS
+══════════════════════════════════════════════════════════════════ */
+html,
+body,
+#root {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+@media (max-width: 768px) {
+  img,
+  video {
+    max-width: 100%;
+  }
+
+  /* Prevent iOS Safari zoom-on-focus that shifts layouts and collides buttons */
+  input[type='text'],
+  input[type='email'],
+  input[type='tel'],
+  input[type='number'],
+  input[type='password'],
+  input[type='search'],
+  input[type='date'],
+  select,
+  textarea {
+    font-size: 16px;
   }
 }

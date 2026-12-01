@@ -1,4 +1,4 @@
-// client/src/components/Admin/Finance/SingleInvoice.jsx — Luxury Editorial Invoice View
+// client/src/components/Admin/Finance/SingleInvoice.jsx — Renders both Rerendet & Custom Business Invoices
 import React, { useState, useEffect, useContext } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { AppContext } from '../../../context/AppContext';
@@ -9,27 +9,11 @@ import {
   Download,
   Trash2,
   CheckCircle2,
-  Clock,
-  AlertTriangle,
-  Send,
-  Building,
-  Mail,
-  Phone,
-  Calendar,
-  CreditCard
+  AlertTriangle
 } from 'lucide-react';
 import '../../Checkout/OrderReceipt.css';
 import './CreateInvoice.css';
 import './SingleInvoice.css';
-
-// 4x4 gold dot grid matching exact email & storefront Liceria design
-const DotGrid = ({ className = '' }) => (
-  <div className={`or-dot-grid ${className}`} aria-hidden="true">
-    {Array.from({ length: 16 }).map((_, i) => (
-      <span key={i} />
-    ))}
-  </div>
-);
 
 const SingleInvoice = () => {
   const { id } = useParams();
@@ -58,7 +42,7 @@ const SingleInvoice = () => {
 
   useEffect(() => {
     fetchInvoice();
-  }, [id]);
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!loading && invoice && location.search.includes('print=true')) {
@@ -98,7 +82,7 @@ const SingleInvoice = () => {
     return (
       <div className="si-loading">
         <div className="si-spinner" />
-        <p>Loading invoice document...</p>
+        <p>Loading invoice document…</p>
       </div>
     );
   }
@@ -121,10 +105,35 @@ const SingleInvoice = () => {
   const shippingCost = invoice.shippingCost || 0;
   const discount = invoice.discount || 0;
   const total = invoice.total || 0;
+  const currency = invoice.currency || 'KES';
   const isPaid = invoice.status === 'paid';
   const store = publicSettings?.store || {};
-  const signatureUrl = invoice.signatureImage || store.signature || '';
-  const signatoryName = invoice.signatoryName || store.signatoryName || 'Authorized Farm Signatory';
+  const payment = publicSettings?.payment || {};
+
+  const isCustomIssuer = invoice.issuer?.mode === 'custom';
+  const issuer = isCustomIssuer
+    ? {
+        name: invoice.issuer?.name || 'Business Invoice',
+        address: invoice.issuer?.address || invoice.issuer?.tagline || '',
+        email: invoice.issuer?.email || '',
+        phone: invoice.issuer?.phone || '',
+        kraPin: invoice.issuer?.kraPin || '',
+        logo: invoice.issuer?.logo || ''
+      }
+    : {
+        name: invoice.issuer?.name || store.name || 'Rerendet Coffee',
+        address: invoice.issuer?.address || store.address || 'Bomet, Kenya',
+        email: invoice.issuer?.email || store.email || 'info@rerendetcoffee.com',
+        phone: invoice.issuer?.phone || store.phone || '',
+        kraPin: invoice.issuer?.kraPin || '',
+        logo: invoice.issuer?.logo || store.logo || '/rerendet-logo.png'
+      };
+
+  const payInstructions = isCustomIssuer
+    ? (invoice.paymentInstructions || '')
+    : (invoice.paymentInstructions || `M-Pesa Paybill ${payment.paybillNumber || '516600'} · Account ${payment.paybillAccount || '934558'} · Reference ${invoice.invoiceNumber}`);
+
+  const fmt = (n) => (Number(n) || 0).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   return (
     <div className="single-invoice-page">
@@ -145,13 +154,9 @@ const SingleInvoice = () => {
 
         <div className="si-topbar-actions">
           {!isPaid && (
-            <button
-              className="si-btn-mark-paid"
-              onClick={handleMarkPaid}
-              disabled={updating}
-            >
+            <button className="si-btn-mark-paid" onClick={handleMarkPaid} disabled={updating}>
               <CheckCircle2 size={14} />
-              <span>{updating ? 'Updating...' : 'Mark as Paid'}</span>
+              <span>{updating ? 'Updating…' : 'Mark as Paid'}</span>
             </button>
           )}
           <button className="si-btn-print" onClick={() => window.print()} title="Download PDF / Print">
@@ -174,203 +179,165 @@ const SingleInvoice = () => {
         </div>
       </div>
 
-      {/* ─── EXACT LICERIA EDITORIAL INVOICE SHEET (MATCHES EMAIL & STOREFRONT) ─── */}
+      {/* ─── INVOICE SHEET ─── */}
       <div className="si-sheet-container">
-        <div className="or-sheet" style={{ maxWidth: '820px', margin: '0 auto', boxShadow: '0 10px 40px rgba(0,0,0,0.06)' }}>
-          {/* Decorative curves in upper corner */}
-          <svg className="or-sheet-curves" viewBox="0 0 480 240" fill="none">
-            <path
-              d="M50 0C160 80 320 60 480 180"
-              stroke="#D4AF37"
-              strokeWidth="1"
-              strokeDasharray="4 6"
-              opacity="0.4"
-            />
-            <path
-              d="M120 0C220 120 360 90 480 220"
-              stroke="#171311"
-              strokeWidth="0.8"
-              opacity="0.25"
-            />
-            <circle cx="430" cy="50" r="140" stroke="#E2DDD5" strokeWidth="1" />
-          </svg>
-
-          {/* Top Centered Brand Logo & Title */}
-          <div className="or-center-logo-header">
-            <img
-              src={store.logo || '/rerendet-logo.png'}
-              alt={store.name || 'Rerendet Coffee'}
-              className="or-center-brand-logo"
-              onError={(e) => { e.target.src = '/rerendet-logo.png'; }}
-            />
-            <h2 className="or-center-brand-name">{store.name || 'RERENDET COFFEE ROASTERS'}</h2>
-            <p className="or-center-brand-sub">Great Rift Valley Highlands · Bomet, Kenya</p>
-          </div>
-
-          {/* ══ Upper Body Grid ══ */}
-          <div className="or-body-grid">
-            {/* ── Left Column: Giant Vertical Title + Client Info ── */}
-            <div className="or-left-col">
-              <div className="or-title-wrapper">
-                <h1 className="or-vertical-title">{isPaid ? 'Receipt.' : 'Invoice.'}</h1>
-                <div className="or-vertical-accent-line">
-                  <div className="or-accent-dot" />
+        <div className="or-page" style={{ minHeight: 'auto', padding: 0, background: 'transparent' }}>
+          <main className="or-sheet">
+            <header className="or-band">
+              <div className="or-brand-wrap">
+                {issuer.logo && (
+                  <img
+                    src={issuer.logo}
+                    alt={issuer.name}
+                    className="or-logo"
+                    onError={(e) => {
+                      if (!isCustomIssuer && e.currentTarget.src.indexOf('rerendet-logo.png') === -1) {
+                        e.currentTarget.src = '/rerendet-logo.png';
+                      } else {
+                        e.currentTarget.style.display = 'none';
+                      }
+                    }}
+                  />
+                )}
+                <div className="or-brand">
+                  <h1>{issuer.name}</h1>
+                  <p>
+                    {issuer.address}
+                    {issuer.address && (issuer.email || issuer.phone) ? <br /> : null}
+                    {[issuer.email, issuer.phone].filter(Boolean).join(' · ')}
+                    {issuer.kraPin ? (<><br />PIN: {issuer.kraPin}</>) : null}
+                  </p>
                 </div>
               </div>
+              <span className={`or-paid ${isPaid ? 'is-paid' : 'is-pending'}`}>
+                <i aria-hidden="true" />
+                {isPaid ? 'Paid' : 'Due'}
+              </span>
+            </header>
 
-              <div className="or-client-box">
-                <span className="or-label-sm">Invoice To :</span>
-                <h2 className="or-client-name">{client.name || 'Valued Client'}</h2>
-                {client.company && <p className="or-client-text" style={{ fontWeight: 700, color: '#1E150F' }}>{client.company}</p>}
-                {client.phone && <p className="or-client-text">{client.phone}</p>}
-                {client.email && <p className="or-client-text">{client.email}</p>}
-                <p className="or-client-text">
-                  {client.address ? `${client.address}, ` : ''}
-                  {client.city ? `${client.city}, ` : ''}
+            <section className="or-amount">
+              <small>{isPaid ? 'Total paid' : 'Amount due'}</small>
+              <strong>{currency} {fmt(total)}</strong>
+              <span>Invoice issued {new Date(invoice.issueDate || invoice.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</span>
+            </section>
+
+            <dl className="or-meta">
+              <div>
+                <dt>Invoice no.</dt>
+                <dd>{invoice.invoiceNumber}</dd>
+              </div>
+              <div>
+                <dt>Issue date</dt>
+                <dd>{new Date(invoice.issueDate || invoice.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</dd>
+              </div>
+              {!isPaid && (
+                <div>
+                  <dt>Due date</dt>
+                  <dd>{new Date(invoice.dueDate || invoice.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</dd>
+                </div>
+              )}
+            </dl>
+
+            <section className="or-parties">
+              <div>
+                <h2>Billed to</h2>
+                <p>
+                  <b>{client.name || 'Valued Client'}</b>
+                  {client.company && (<><br />{client.company}</>)}
+                  {client.email && (<><br />{client.email}</>)}
+                  {client.phone && (<><br />{client.phone}</>)}
+                  {client.kraPin && (<><br />KRA PIN: {client.kraPin}</>)}
+                </p>
+              </div>
+              <div>
+                <h2>Address</h2>
+                <p>
+                  {[client.address, client.city].filter(Boolean).join(', ') || '—'}
+                  <br />
                   {client.country || 'Kenya'}
                 </p>
-                {client.kraPin && (
-                  <p className="or-client-text" style={{ fontSize: '11px', color: '#8A7C70' }}>
-                    KRA PIN: {client.kraPin}
-                  </p>
-                )}
-
-                <div className="or-three-dots">
-                  <span />
-                  <span />
-                  <span />
-                </div>
               </div>
-            </div>
+            </section>
 
-            {/* ── Right Column: Metadata & Items Table ── */}
-            <div className="or-right-col">
-              {/* Header Meta */}
-              <div className="or-header-meta">
-                <div className="or-meta-item">
-                  <span className="or-meta-title">Invoice No :</span>
-                  <span className="or-meta-val" style={{ fontWeight: 800 }}>{invoice.invoiceNumber}</span>
-                </div>
+            <section className="or-items" aria-label="Items">
+              {items.map((item, idx) => {
+                const qty = Number(item.quantity) || 1;
+                const unit = Number(item.unitPrice) || 0;
+                const line = Number(item.total) || unit * qty;
+                return (
+                  <div key={idx} className="or-row">
+                    <div>
+                      <b>{item.name}</b>
+                      {item.description && <div className="or-sub">{item.description}</div>}
+                    </div>
+                    <div className="or-price">{currency} {fmt(line)}</div>
+                    <div className="or-sub">{currency} {fmt(unit)} each</div>
+                    <div className="or-qty">Qty {qty}</div>
+                  </div>
+                );
+              })}
+            </section>
 
-                <div className="or-meta-item">
-                  <span className="or-meta-title">{isPaid ? 'Receipt Date:' : 'Issue Date:'}</span>
-                  <span className="or-meta-val">{new Date(invoice.issueDate || invoice.createdAt).toLocaleDateString()}</span>
-                </div>
-
-                <div className="or-meta-item">
-                  <span className="or-meta-title">Due Date:</span>
-                  <span className="or-meta-val">{new Date(invoice.dueDate || invoice.createdAt).toLocaleDateString()}</span>
-                </div>
-
-                <div className="or-meta-item">
-                  <span className="or-meta-title">Status:</span>
-                  <span className="or-meta-val" style={{ color: isPaid ? '#10B981' : '#F59E0B', fontWeight: 700 }}>
-                    {isPaid ? 'PAID IN FULL (Settled)' : 'PAYMENT PENDING'}
-                  </span>
-                </div>
-
-                <div className="or-three-dots" style={{ justifyContent: 'flex-end', marginTop: '4px' }}>
-                  <span />
-                  <span />
-                  <span />
-                </div>
+            <section className="or-totals">
+              <div>
+                <span className="or-k">Subtotal</span>
+                <span>{currency} {fmt(subtotal)}</span>
               </div>
-
-              {/* Editorial Table */}
-              <div className="or-table-container">
-                <table className="or-table">
-                  <thead>
-                    <tr>
-                      <th className="col-no">No</th>
-                      <th className="col-desc">Description</th>
-                      <th className="col-amt">Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {items.map((item, idx) => (
-                      <tr key={idx}>
-                        <td className="col-no">{idx + 1}.</td>
-                        <td className="col-desc">
-                          <div className="or-desc-name">{item.name}</div>
-                          {item.description && (
-                            <div className="or-desc-meta">{item.description}</div>
-                          )}
-                          <div className="or-desc-meta">
-                            Qty: {item.quantity || 1} {item.unitPrice ? `@ KES ${(Number(item.unitPrice) || 0).toLocaleString()}` : ''}
-                          </div>
-                        </td>
-                        <td className="col-amt">
-                          KES {(Number(item.total) || (Number(item.unitPrice || 0) * (item.quantity || 1))).toLocaleString()}
-                        </td>
-                      </tr>
-                    ))}
-
-                    {/* Shipping Fee if applicable */}
-                    {shippingCost > 0 && (
-                      <tr>
-                        <td className="col-no">{items.length + 1}.</td>
-                        <td className="col-desc">
-                          <div className="or-desc-name">Delivery / Logistics Handling</div>
-                          <div className="or-desc-meta">Freight Dispatch to {client.city || 'Client Destination'}</div>
-                        </td>
-                        <td className="col-amt">
-                          KES {Number(shippingCost).toLocaleString()}
-                        </td>
-                      </tr>
-                    )}
-
-                    {/* Tax Amount if applicable */}
-                    {taxAmount > 0 && (
-                      <tr>
-                        <td className="col-no">{items.length + (shippingCost > 0 ? 2 : 1)}.</td>
-                        <td className="col-desc">
-                          <div className="or-desc-name">Value Added Tax (VAT {invoice.taxRate || 16}%)</div>
-                          <div className="or-desc-meta">Registered Statutory Tax</div>
-                        </td>
-                        <td className="col-amt">
-                          KES {Number(taxAmount).toLocaleString()}
-                        </td>
-                      </tr>
-                    )}
-
-                    {/* Discount row if applicable */}
-                    {discount > 0 && (
-                      <tr>
-                        <td className="col-no">—</td>
-                        <td className="col-desc">
-                          <div className="or-desc-name" style={{ color: '#10B981' }}>Special Commercial Discount</div>
-                          <div className="or-desc-meta">Client Partnership Concession</div>
-                        </td>
-                        <td className="col-amt" style={{ color: '#10B981' }}>
-                          − KES {Number(discount).toLocaleString()}
-                        </td>
-                      </tr>
-                    )}
-
-                    {/* Total Row */}
-                    <tr className="or-table-total-row">
-                      <td colSpan="2" style={{ fontWeight: 800 }}>Total</td>
-                      <td className="col-amt">
-                        KES {Number(total).toLocaleString()}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+              {discount > 0 && (
+                <div>
+                  <span className="or-k">Discount</span>
+                  <span>− {currency} {fmt(discount)}</span>
+                </div>
+              )}
+              {taxAmount > 0 && (
+                <div>
+                  <span className="or-k">VAT{invoice.taxRate ? ` (${invoice.taxRate}%)` : ''}</span>
+                  <span>{currency} {fmt(taxAmount)}</span>
+                </div>
+              )}
+              {shippingCost > 0 && (
+                <div>
+                  <span className="or-k">Delivery</span>
+                  <span>{currency} {fmt(shippingCost)}</span>
+                </div>
+              )}
+              <div className="or-grand">
+                <span>{isPaid ? 'Total paid' : 'Total due'}</span>
+                <span>{currency} {fmt(total)}</span>
               </div>
-            </div>
-          </div>
+            </section>
 
-          {/* Clean Minimalist Single-Page Roastery Footer */}
-          <div className="or-minimal-footer">
-            <div className="or-footer-divider" />
-            <div className="or-footer-row">
-              <span>🌱 100% Shade-Grown Arabica</span>
-              <span className="or-footer-dot">•</span>
-              <span>Single-Origin Highland Harvest</span>
-              <span className="or-footer-dot">•</span>
-              <span>Official Commercial Document</span>
-            </div>
-          </div>
+            {(invoice.signatureImage || (invoice.signatoryName && !/^authorized (farm )?signatory$/i.test(invoice.signatoryName.trim()))) && (
+              <div className="ci-preview-sig">
+                {invoice.signatureImage && <img src={invoice.signatureImage} alt="Authorized Signature" />}
+                {invoice.signatoryName && <span>{invoice.signatoryName}</span>}
+              </div>
+            )}
+
+            <footer className="or-foot">
+              Goods once sold cannot be returned unless damaged in transit or incorrect upon delivery.
+              <br />
+              <br />
+              {invoice.notes && !/^thank you for choosing rerendet/i.test(invoice.notes.trim()) && (
+                <>
+                  {invoice.notes}
+                  <br />
+                  <br />
+                </>
+              )}
+              {(issuer.email || issuer.phone) && (
+                <>
+                  <b>Questions about this invoice?</b>
+                  {[issuer.email, issuer.phone].filter(Boolean).join(' · ')}
+                  <br />
+                  <br />
+                </>
+              )}
+              {isCustomIssuer
+                ? 'Thank you for your business.'
+                : `Thank you for choosing ${issuer.name}.`}
+            </footer>
+          </main>
         </div>
       </div>
     </div>

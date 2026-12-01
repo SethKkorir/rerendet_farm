@@ -90,7 +90,7 @@ const Hero = () => {
   };
 
   return (
-    <section className="hero-modern" id="hero" ref={containerRef}>
+    <section className="hero-modern" id="hero" ref={containerRef} style={{ position: 'relative' }}>
       {/* ── Background Layers ── */}
       <div className="hero-bg-grain" aria-hidden="true" />
       <div className="hero-bg-gradient" aria-hidden="true" />

@@ -14,6 +14,7 @@ import {
 } from 'recharts';
 import {
   getSalesAnalytics,
+  getFunnelReport,
   getAbandonedCartsReport,
   getPaymentsReport,
   getCustomersReport,
@@ -46,6 +47,7 @@ const TIMEFRAMES = [
 
 const TABS = [
   { id: 'overview', label: '📊 Overview' },
+  { id: 'funnel', label: '🧭 Funnel' },
   { id: 'sales', label: '💰 Sales' },
   { id: 'products', label: '☕ Products' },
   { id: 'customers', label: '👥 Customers' },
@@ -162,6 +164,8 @@ const Analytics = () => {
   const [error, setError] = useState(null);
 
   const [overview, setOverview] = useState(null);
+  const [funnel, setFunnel] = useState(null);
+  const [funnelRange, setFunnelRange] = useState({ from: '', to: '' });
   const [abandoned, setAbandoned] = useState(null);
   const [payments, setPayments] = useState(null);
   const [customers, setCustomers] = useState(null);
@@ -226,6 +230,14 @@ const Analytics = () => {
     const load = async () => {
       fetchedTabs.current.add(activeTab);
       try {
+        if (activeTab === 'funnel') {
+          const params = {};
+          if (funnelRange.from) params.from = funnelRange.from;
+          if (funnelRange.to) params.to = funnelRange.to;
+          const r = await getFunnelReport(params);
+          if (r?.data?.success) setFunnel(r.data.data);
+          else setFunnel({});
+        }
         if (activeTab === 'abandoned') {
           const r = await getAbandonedCartsReport();
           if (r?.data?.success) setAbandoned(r.data.data);
@@ -254,6 +266,7 @@ const Analytics = () => {
       } catch (e) {
         console.error('Tab load error for', activeTab, e);
         // Set empty objects so tabs render instead of spinning forever
+        if (activeTab === 'funnel' && !funnel) setFunnel({});
         if (activeTab === 'abandoned' && !abandoned) setAbandoned({});
         if (activeTab === 'payments' && !payments) setPayments({});
         if (activeTab === 'customers' && !customers) setCustomers({});
@@ -375,7 +388,46 @@ const Analytics = () => {
           </div>
           <button
             className="an-refresh-btn"
-            onClick={() => loadOverview(true)}
+            onClick={() => {
+              fetchedTabs.current.delete(activeTab);
+              if (activeTab === 'overview') {
+                loadOverview(true);
+              } else {
+                // Force reload of the current tab
+                setRefreshing(true);
+                const reloadCurrentTab = async () => {
+                  try {
+                    if (activeTab === 'funnel') {
+                      const params = {};
+                      if (funnelRange.from) params.from = funnelRange.from;
+                      if (funnelRange.to) params.to = funnelRange.to;
+                      const r = await getFunnelReport(params);
+                      if (r?.data?.success) setFunnel(r.data.data);
+                    } else if (activeTab === 'abandoned') {
+                      const r = await getAbandonedCartsReport();
+                      if (r?.data?.success) setAbandoned(r.data.data);
+                    } else if (activeTab === 'payments') {
+                      const r = await getPaymentsReport();
+                      if (r?.data?.success) setPayments(r.data.data);
+                    } else if (activeTab === 'customers') {
+                      const r = await getCustomersReport();
+                      if (r?.data?.success) setCustomers(r.data.data);
+                    } else if (activeTab === 'inventory') {
+                      const r = await getInventoryReport();
+                      if (r?.data?.success) setInventory(r.data.data);
+                    } else if (activeTab === 'coupons') {
+                      const r = await getCouponsReport();
+                      if (r?.data?.success) setCoupons(r.data.data);
+                    } else {
+                      await loadOverview(true);
+                    }
+                  } finally {
+                    setRefreshing(false);
+                  }
+                };
+                reloadCurrentTab();
+              }
+            }}
             disabled={refreshing}
             title="Refresh"
           >
@@ -894,6 +946,146 @@ const Analytics = () => {
                     </div>
                   </ChartCard>
                 )}
+              </>
+            )}
+          </motion.div>
+        )}
+
+        {/* ══ FUNNEL ══ */}
+        {activeTab === 'funnel' && (
+          <motion.div
+            key="fn"
+            className="an-section"
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+          >
+            {funnel === null ? <TabLoader /> : (
+              <>
+                <div className="an-kpi-grid">
+                  <StatCard delay={0} icon={<FaBoxOpen />} color="#3b82f6" label="Product Views" value={fmt(funnel.uniqueSessions?.product_viewed)} sub={`${fmt(funnel.totals?.product_viewed)} total events`} />
+                  <StatCard delay={0.06} icon={<FaShoppingCart />} color="#f59e0b" label="Checkouts Started" value={fmt(funnel.uniqueSessions?.checkout_started)} sub={`${fmt(funnel.uniqueSessions?.details_completed)} completed details`} />
+                  <StatCard delay={0.12} icon={<FaCreditCard />} color="#8b5cf6" label="STK Prompts Sent" value={fmt(funnel.uniqueSessions?.payment_requested)} sub={`${fmt(funnel.uniqueSessions?.payment_failed)} failed attempts`} />
+                  <StatCard delay={0.18} icon={<FaCheckCircle />} color="#10b981" label="Paid Conversions" value={fmt(funnel.uniqueSessions?.payment_succeeded)} sub={fmtPct(funnel.steps?.find(s => s.event === 'payment_succeeded')?.overallConversionPct || 0) + ' of product viewers'} />
+                </div>
+
+                <ChartCard
+                  wide
+                  title="Checkout Conversion Funnel"
+                  subtitle="Step-to-step buyer progression and drop-off analysis"
+                  action={
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <input
+                        type="date"
+                        value={funnelRange.from}
+                        onChange={(e) => setFunnelRange(prev => ({ ...prev, from: e.target.value }))}
+                        style={{ background: '#1e1b18', color: '#f5f0e8', border: '1px solid #3a3530', borderRadius: '6px', padding: '5px 8px', fontSize: '12px' }}
+                        aria-label="From date"
+                      />
+                      <span style={{ color: '#9ca3af', fontSize: '12px' }}>to</span>
+                      <input
+                        type="date"
+                        value={funnelRange.to}
+                        onChange={(e) => setFunnelRange(prev => ({ ...prev, to: e.target.value }))}
+                        style={{ background: '#1e1b18', color: '#f5f0e8', border: '1px solid #3a3530', borderRadius: '6px', padding: '5px 8px', fontSize: '12px' }}
+                        aria-label="To date"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const params = {};
+                            if (funnelRange.from) params.from = funnelRange.from;
+                            if (funnelRange.to) params.to = funnelRange.to;
+                            const r = await getFunnelReport(params);
+                            if (r?.data?.success) setFunnel(r.data.data);
+                          } catch (err) {
+                            console.error('Funnel filter error:', err);
+                          }
+                        }}
+                        style={{ background: '#D4AF37', color: '#141210', border: 'none', borderRadius: '6px', padding: '6px 12px', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        Apply
+                      </button>
+                    </div>
+                  }
+                >
+                  {funnel.steps?.length > 0 ? (
+                    <div className="an-table-wrap">
+                      <table className="an-table">
+                        <thead>
+                          <tr>
+                            <th>Step</th>
+                            <th>Total Events</th>
+                            <th>Unique Sessions</th>
+                            <th>Step Conversion</th>
+                            <th>Step Drop-off</th>
+                            <th>Overall Conversion</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {funnel.steps.map((s) => (
+                            <tr key={s.event}>
+                              <td><code style={{ color: '#D4AF37', fontWeight: 700 }}>{s.event}</code></td>
+                              <td>{fmt(s.totalEvents)}</td>
+                              <td><strong>{fmt(s.uniqueSessions)}</strong></td>
+                              <td style={{ color: '#10b981', fontWeight: 700 }}>{fmtPct(s.stepConversionPct)}</td>
+                              <td style={{ color: s.dropOffPct > 50 ? '#ef4444' : '#f59e0b' }}>{fmtPct(s.dropOffPct)}</td>
+                              <td>{fmtPct(s.overallConversionPct)}</td>
+                            </tr>
+                          ))}
+                          {funnel.totals?.payment_failed !== undefined && (
+                            <tr>
+                              <td><code style={{ color: '#ef4444', fontWeight: 700 }}>payment_failed</code></td>
+                              <td>{fmt(funnel.totals.payment_failed)}</td>
+                              <td><strong>{fmt(funnel.uniqueSessions?.payment_failed || 0)}</strong></td>
+                              <td className="an-muted" colSpan={3}>Payment failure events</td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <Empty icon="🧭" msg="No funnel events recorded for this period" />
+                  )}
+                </ChartCard>
+
+                <ChartCard wide title="Daily Funnel Counts" subtitle="Event counts per day">
+                  {funnel.daily?.length > 0 ? (
+                    <div className="an-table-wrap">
+                      <table className="an-table">
+                        <thead>
+                          <tr>
+                            <th>Date</th>
+                            <th>product_viewed</th>
+                            <th>cart_viewed</th>
+                            <th>checkout_started</th>
+                            <th>details_completed</th>
+                            <th>payment_requested</th>
+                            <th>payment_succeeded</th>
+                            <th>payment_failed</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {funnel.daily.map((d) => (
+                            <tr key={d.date}>
+                              <td><strong>{d.date}</strong></td>
+                              <td>{fmt(d.product_viewed)}</td>
+                              <td>{fmt(d.cart_viewed)}</td>
+                              <td>{fmt(d.checkout_started)}</td>
+                              <td>{fmt(d.details_completed)}</td>
+                              <td>{fmt(d.payment_requested)}</td>
+                              <td style={{ color: '#10b981', fontWeight: 700 }}>{fmt(d.payment_succeeded)}</td>
+                              <td style={{ color: '#ef4444' }}>{fmt(d.payment_failed)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <Empty icon="📅" msg="No daily funnel activity yet" />
+                  )}
+                </ChartCard>
               </>
             )}
           </motion.div>

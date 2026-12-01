@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import sendEmail from '../utils/sendEmail.js';
 import { getMaintenanceEmail, getMaintenanceResolvedEmail } from '../utils/emailTemplates.js';
 import settingsService from '../services/settingsService.js';
+import { getMpesaConfiguration } from '../services/mpesaService.js';
 
 const maskSecret = (val) => {
   if (!val || typeof val !== 'string') return val;
@@ -25,9 +26,13 @@ const getSettings = asyncHandler(async (req, res) => {
 
     // Mask API Secrets in API responses for security
     if (settings.payment) {
-      if (settings.payment.mpesaPaybillPasskey) settings.payment.mpesaPaybillPasskey = maskSecret(settings.payment.mpesaPaybillPasskey);
-      if (settings.payment.mpesaPasskey) settings.payment.mpesaPasskey = maskSecret(settings.payment.mpesaPasskey);
-      if (settings.payment.mpesaConsumerSecret) settings.payment.mpesaConsumerSecret = maskSecret(settings.payment.mpesaConsumerSecret);
+      settings.payment.mpesaStkConfig = getMpesaConfiguration();
+      settings.payment.mpesaTillNumber = process.env.MPESA_TILL_NUMBER || '';
+      settings.payment.mpesaShortcode = process.env.MPESA_SHORTCODE || '';
+      delete settings.payment.mpesaPasskey;
+      delete settings.payment.mpesaConsumerKey;
+      delete settings.payment.mpesaConsumerSecret;
+      delete settings.payment.mpesaPaybillPasskey;
       if (settings.payment.paypalSecret) settings.payment.paypalSecret = maskSecret(settings.payment.paypalSecret);
       if (settings.payment.stripeSecretKey) settings.payment.stripeSecretKey = maskSecret(settings.payment.stripeSecretKey);
     }
@@ -53,15 +58,23 @@ const getSettings = asyncHandler(async (req, res) => {
 // @access  Private/Admin
 const updateSettings = asyncHandler(async (req, res) => {
   try {
-    console.log('🔧 Updating settings...', req.body);
+    console.log('🔧 Updating settings...');
 
     const updatePayload = { ...req.body };
     if (updatePayload.payment) {
-      const keysToClean = ['mpesaPaybillPasskey', 'mpesaPasskey', 'mpesaConsumerSecret', 'paypalSecret', 'stripeSecretKey'];
+      const keysToClean = [
+        'mpesaPaybillPasskey',
+        'mpesaPasskey',
+        'mpesaConsumerKey',
+        'mpesaConsumerSecret',
+        'mpesaShortcode',
+        'mpesaTillNumber',
+        'mpesaStkConfig',
+        'paypalSecret',
+        'stripeSecretKey'
+      ];
       keysToClean.forEach(k => {
-        if (updatePayload.payment[k] && typeof updatePayload.payment[k] === 'string' && updatePayload.payment[k].startsWith('••••')) {
-          delete updatePayload.payment[k];
-        }
+        delete updatePayload.payment[k];
       });
     }
 
@@ -75,6 +88,23 @@ const updateSettings = asyncHandler(async (req, res) => {
         upsert: true
       }
     );
+
+    // Sync DeliveryZone collection if county shipping rates were updated
+    if (Array.isArray(updatePayload.countyShipping) && updatePayload.countyShipping.length > 0) {
+      try {
+        const DeliveryZone = (await import('../models/DeliveryZone.js')).default;
+        const bulkOps = updatePayload.countyShipping.map((item) => ({
+          updateOne: {
+            filter: { county: item.county, area: null },
+            update: { $set: { fee: Number(item.price) || 0, isActive: true } },
+            upsert: true
+          }
+        }));
+        await DeliveryZone.bulkWrite(bulkOps, { ordered: false });
+      } catch (zoneErr) {
+        console.warn('Could not sync DeliveryZone with countyShipping:', zoneErr.message);
+      }
+    }
 
     console.log('✅ Settings updated successfully');
 
@@ -339,9 +369,9 @@ const getPublicSettings = asyncHandler(async (req, res) => {
         paybillNumber: process.env.PAYBILL_NUMBER || settings.payment?.mpesaPaybillNumber || '516600',
         paybillAccount: process.env.PAYBILL_ACCOUNT || settings.payment?.mpesaPaybillAccount || '934558',
         paybillName: settings.payment?.paybillName || 'Rerendet Farm',
-        tillNumber: process.env.MPESA_TILL_NUMBER || settings.payment?.mpesaTillNumber || '',
+        tillNumber: process.env.MPESA_TILL_NUMBER || '',
         tillName: settings.payment?.tillName || 'Rerendet Farm',
-        whatsappNumber: process.env.WHATSAPP_NUMBER || settings.whatsappSupport?.phoneNumber || '254705684984',
+        whatsappNumber: process.env.WHATSAPP_NUMBER || settings.whatsappSupport?.phoneNumber || '254705684894',
         paybillExpiryHours: parseInt(process.env.PAYMENT_EXPIRY_HOURS || process.env.PAYBILL_EXPIRY_HOURS, 10) || 24,
         paymentGraceHours: parseInt(process.env.PAYMENT_REVIEW_GRACE_HOURS || process.env.PAYBILL_EXPIRY_GRACE_HOURS, 10) || 24
       },

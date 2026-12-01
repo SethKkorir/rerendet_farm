@@ -1,0 +1,417 @@
+/* client/src/components/Checkout/RefundPolicyModal.css — Premium In-Checkout Refund Policy Popup */
+
+.chk-policy-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(14, 10, 7, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  z-index: 2500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  box-sizing: border-box;
+  animation: chkPolicyFadeIn 0.22s ease-out;
+}
+
+@keyframes chkPolicyFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.chk-policy-modal {
+  position: relative;
+  width: 100%;
+  max-width: 640px;
+  max-height: 88vh;
+  background: var(--bg-card, #FFFFFF);
+  border: 1.5px solid var(--border-light, #E8DFD5);
+  border-radius: 24px;
+  box-shadow: 0 25px 70px rgba(0, 0, 0, 0.25), 0 0 40px rgba(212, 175, 55, 0.08);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+  color: var(--text-main, #1D1510);
+  font-family: var(--font-body, 'Outfit', -apple-system, sans-serif);
+  animation: chkPolicyScaleUp 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+[data-theme='dark'] .chk-policy-modal {
+  background: #1E202A;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #FFFFFF;
+  box-shadow: 0 35px 80px rgba(0, 0, 0, 0.9);
+}
+
+@keyframes chkPolicyScaleUp {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* ── Header ── */
+.chk-policy-header {
+  padding: 1.6rem 1.8rem 1rem;
+  border-bottom: 1px solid var(--border-light, #EFE8DF);
+  position: relative;
+  flex-shrink: 0;
+}
+
+[data-theme='dark'] .chk-policy-header {
+  border-bottom-color: rgba(212, 175, 55, 0.15);
+}
+
+.chk-policy-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.65rem;
+  gap: 12px;
+}
+
+.chk-policy-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.3rem 0.75rem;
+  background: rgba(212, 175, 55, 0.14);
+  border: 1px solid rgba(212, 175, 55, 0.35);
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-primary-dark, #9C7811);
+}
+
+[data-theme='dark'] .chk-policy-badge {
+  color: #F5D77F;
+  border-color: rgba(212, 175, 55, 0.35);
+}
+
+.chk-policy-close-btn {
+  background: rgba(0, 0, 0, 0.05);
+  border: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--text-muted, #7A695E);
+  font-size: 0.95rem;
+  transition: all 0.2s ease;
+}
+
+[data-theme='dark'] .chk-policy-close-btn {
+  background: rgba(255, 255, 255, 0.08);
+  color: #CBB9AC;
+}
+
+.chk-policy-close-btn:hover {
+  background: var(--color-primary, #D4AF37);
+  color: #FFFFFF;
+  transform: rotate(90deg);
+}
+
+.chk-policy-title {
+  font-family: var(--font-heading, 'Playfair Display', serif);
+  font-size: 1.45rem;
+  font-weight: 700;
+  margin: 0;
+  color: var(--text-main, #1D1510);
+  line-height: 1.25;
+}
+
+[data-theme='dark'] .chk-policy-title {
+  color: #FFF9F2;
+}
+
+.chk-policy-subtitle {
+  font-size: 0.86rem;
+  color: var(--text-muted, #7A695E);
+  margin: 0.35rem 0 0 0;
+  line-height: 1.45;
+}
+
+[data-theme='dark'] .chk-policy-subtitle {
+  color: #CBD5E1;
+}
+
+/* ── Scrollable Body ── */
+.chk-policy-body {
+  padding: 1.4rem 1.8rem;
+  overflow-y: auto;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  scroll-behavior: smooth;
+}
+
+.chk-policy-body::-webkit-scrollbar {
+  width: 6px;
+}
+
+.chk-policy-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chk-policy-body::-webkit-scrollbar-thumb {
+  background: rgba(212, 175, 55, 0.3);
+  border-radius: 10px;
+}
+
+/* ── Highlights Grid ── */
+.chk-policy-cards-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.chk-policy-feature-card {
+  background: var(--bg-home, #FBF8F4);
+  border: 1px solid var(--border-light, #ECE5DC);
+  border-radius: 14px;
+  padding: 0.95rem 1rem;
+  box-sizing: border-box;
+}
+
+[data-theme='dark'] .chk-policy-feature-card {
+  background: #16161B;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.chk-policy-card-icon {
+  font-size: 1.15rem;
+  color: var(--color-primary-dark, #9C7811);
+  margin-bottom: 0.35rem;
+}
+
+[data-theme='dark'] .chk-policy-card-icon {
+  color: #F5D77F;
+}
+
+.chk-policy-feature-card h4 {
+  font-size: 0.84rem;
+  font-weight: 700;
+  margin: 0 0 0.25rem 0;
+  color: var(--text-main, #1D1510);
+}
+
+[data-theme='dark'] .chk-policy-feature-card h4 {
+  color: #FFF9F2;
+}
+
+.chk-policy-feature-card p {
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--text-muted, #7A695E);
+  margin: 0;
+}
+
+[data-theme='dark'] .chk-policy-feature-card p {
+  color: #B5A497;
+}
+
+/* ── Detailed Policy Text ── */
+.chk-policy-text-wrap {
+  background: var(--bg-home, #FBF8F4);
+  border: 1px solid var(--border-light, #ECE5DC);
+  border-radius: 16px;
+  padding: 1.25rem 1.4rem;
+  font-size: 0.86rem;
+  line-height: 1.65;
+  color: var(--text-main, #1D1510);
+}
+
+[data-theme='dark'] .chk-policy-text-wrap {
+  background: #242634;
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #E4E4E7;
+}
+
+.chk-policy-text-wrap h3 {
+  font-family: var(--font-heading, 'Playfair Display', serif);
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--color-primary-dark, #9C7811);
+  margin: 1.1rem 0 0.4rem 0;
+}
+
+.chk-policy-text-wrap h3:first-child {
+  margin-top: 0;
+}
+
+[data-theme='dark'] .chk-policy-text-wrap h3 {
+  color: #F5D77F;
+}
+
+.chk-policy-text-wrap p {
+  margin: 0 0 0.75rem 0;
+  color: var(--text-muted, #6B5B52);
+}
+
+[data-theme='dark'] .chk-policy-text-wrap p {
+  color: #CBB9AC;
+}
+
+.chk-policy-text-wrap ul {
+  margin: 0 0 0.85rem 1.2rem;
+  padding: 0;
+  color: var(--text-muted, #6B5B52);
+}
+
+[data-theme='dark'] .chk-policy-text-wrap ul {
+  color: #CBB9AC;
+}
+
+.chk-policy-text-wrap li {
+  margin-bottom: 0.35rem;
+}
+
+.chk-policy-text-wrap strong {
+  color: var(--text-main, #1D1510);
+}
+
+[data-theme='dark'] .chk-policy-text-wrap strong {
+  color: #FFF9F2;
+}
+
+.chk-policy-callout {
+  background: rgba(212, 175, 55, 0.1);
+  border-left: 3px solid var(--color-primary, #D4AF37);
+  padding: 0.75rem 0.95rem;
+  border-radius: 0 10px 10px 0;
+  margin: 0.85rem 0;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--text-main, #1D1510);
+}
+
+[data-theme='dark'] .chk-policy-callout {
+  background: rgba(212, 175, 55, 0.12);
+  color: #FFF9F2;
+}
+
+/* ── Footer ── */
+.chk-policy-footer {
+  padding: 1rem 1.8rem 1.4rem;
+  border-top: 1px solid var(--border-light, #EFE8DF);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  background: var(--bg-card, #FFFFFF);
+  flex-shrink: 0;
+}
+
+[data-theme='dark'] .chk-policy-footer {
+  background: #1E202A;
+  border-top-color: rgba(255, 255, 255, 0.08);
+}
+
+.chk-policy-support-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #128C7E;
+  text-decoration: none;
+  transition: color 0.2s ease;
+}
+
+[data-theme='dark'] .chk-policy-support-link {
+  color: #4ADE80;
+}
+
+.chk-policy-support-link:hover {
+  text-decoration: underline;
+}
+
+.chk-policy-understand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.7rem 1.5rem;
+  background: var(--color-primary, #D4AF37);
+  color: #FFFFFF !important;
+  border: none;
+  border-radius: 999px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(212, 175, 55, 0.35);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  white-space: nowrap;
+}
+
+.chk-policy-understand-btn:hover {
+  background: var(--color-primary-dark, #B8860B);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(212, 175, 55, 0.45);
+}
+
+/* ── Reassurance button trigger in checkout ── */
+.chk-reassurance-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: inherit;
+  text-align: left;
+}
+
+.chk-reassurance-btn:hover {
+  color: var(--color-primary-dark, #9C7811);
+}
+
+@media (max-width: 600px) {
+  .chk-policy-modal-overlay {
+    padding: 12px;
+  }
+
+  .chk-policy-modal {
+    max-height: 94vh;
+    border-radius: 20px;
+  }
+
+  .chk-policy-header {
+    padding: 1.25rem 1.2rem 0.85rem;
+  }
+
+  .chk-policy-body {
+    padding: 1rem 1.2rem;
+  }
+
+  .chk-policy-cards-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .chk-policy-footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    padding: 0.85rem 1.2rem 1.2rem;
+    gap: 10px;
+  }
+
+  .chk-policy-understand-btn {
+    width: 100%;
+  }
+
+  .chk-policy-support-link {
+    justify-content: center;
+  }
+}

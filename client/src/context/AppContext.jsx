@@ -1,7 +1,9 @@
 // context/AppContext.js - COMPLETE REWRITTEN VERSION
 import React, { createContext, useCallback, useEffect, useState, useMemo, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
 import API, {
   tokenStore,
+  silentRefreshSession,
   login as apiLogin,
   loginAdmin as apiLoginAdmin,
   googleLogin,
@@ -33,32 +35,92 @@ import { isProductOutOfStock, getAvailableStockCount } from '../utils/stockValid
 
 export const AppContext = createContext(null);
 
+const isJwtUnexpired = (jwt) => {
+  if (!jwt || typeof jwt !== 'string') return false;
+  try {
+    const parts = jwt.split('.');
+    if (parts.length !== 3) return false;
+    const payload = JSON.parse(atob(parts[1]));
+    if (!payload.exp) return true;
+    // Allow 10s clock skew buffer
+    return payload.exp * 1000 > Date.now() + 10000;
+  } catch {
+    return false;
+  }
+};
+
+const isAdminAccount = (userObj) => {
+  if (!userObj) return false;
+  const r = String(userObj.role || userObj.userType || '').toLowerCase();
+  return ['admin', 'super-admin', 'super_admin', 'owner', 'fulfillment_staff'].includes(r);
+};
+
+const readInitialScopedAuth = (pathnameOverride) => {
+  try {
+    if (typeof window === 'undefined') return { user: null, token: null, userType: null };
+    const pathname = typeof pathnameOverride === 'string' ? pathnameOverride : window.location.pathname;
+    const isAdminRoute = pathname.startsWith('/admin');
+    const scope = isAdminRoute ? 'admin' : 'customer';
+    const storageKey = isAdminRoute ? 'admin_auth' : 'customer_auth';
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return { user: null, token: null, userType: null };
+    const parsed = JSON.parse(raw);
+    if (!parsed?.user || !isJwtUnexpired(parsed.token)) {
+      return { user: null, token: null, userType: null };
+    }
+    // Never hydrate an admin account into the public website, or a customer into /admin
+    const userIsAdmin = isAdminAccount(parsed.user) || parsed.userType === 'admin';
+    if (!isAdminRoute && userIsAdmin) {
+      try { localStorage.removeItem('customer_auth'); } catch (_) {}
+      return { user: null, token: null, userType: null };
+    }
+    if (isAdminRoute && !userIsAdmin) {
+      return { user: null, token: null, userType: null };
+    }
+    tokenStore.set(parsed.token, scope);
+    return {
+      user: parsed.user,
+      token: parsed.token,
+      userType: isAdminRoute ? 'admin' : 'customer'
+    };
+  } catch {
+    return { user: null, token: null, userType: null };
+  }
+};
+
+const readCachedPublicSettings = () => {
+  try {
+    const cached = localStorage.getItem('rerendet_cached_settings') || sessionStorage.getItem('rerendet_cached_settings');
+    return cached ? JSON.parse(cached) : null;
+  } catch {
+    return null;
+  }
+};
+
 export function AppProvider({ children }) {
-  const [user, setUser] = useState(() => {
-    try {
-      const isAdminRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
-      const saved = localStorage.getItem(isAdminRoute ? 'admin_auth' : 'customer_auth') || localStorage.getItem('admin_auth') || localStorage.getItem('customer_auth') || localStorage.getItem('auth');
-      return saved ? JSON.parse(saved).user : null;
-    } catch { return null; }
-  });
-  const [token, setToken] = useState(() => {
-    try {
-      const isAdminRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
-      const saved = localStorage.getItem(isAdminRoute ? 'admin_auth' : 'customer_auth') || localStorage.getItem('admin_auth') || localStorage.getItem('customer_auth') || localStorage.getItem('auth');
-      const t = saved ? JSON.parse(saved).token : null;
-      if (t) tokenStore.set(t);
-      return t;
-    } catch { return null; }
-  });
-  const [userType, setUserType] = useState(() => {
-    try {
-      const isAdminRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
-      const saved = localStorage.getItem(isAdminRoute ? 'admin_auth' : 'customer_auth') || localStorage.getItem('admin_auth') || localStorage.getItem('customer_auth') || localStorage.getItem('auth');
-      return saved ? JSON.parse(saved).userType : null;
-    } catch { return null; }
-  });
+  const location = useLocation();
+  const isAdminRouteNow = location.pathname.startsWith('/admin');
+  const prevAdminRouteRef = useRef(isAdminRouteNow);
+  const initialAuth = useMemo(() => readInitialScopedAuth(location.pathname), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [user, setUser] = useState(initialAuth.user);
+  const [token, setToken] = useState(initialAuth.token);
+  const [userType, setUserType] = useState(initialAuth.userType);
+
+  // Immediately isolate session when navigating between /admin/* and the public storefront
+  useEffect(() => {
+    if (prevAdminRouteRef.current === isAdminRouteNow) return;
+    prevAdminRouteRef.current = isAdminRouteNow;
+    const scoped = readInitialScopedAuth(location.pathname);
+    setUser(scoped.user);
+    setToken(scoped.token);
+    setUserType(scoped.userType);
+    if (!scoped.token) {
+      tokenStore.clear(isAdminRouteNow ? 'admin' : 'customer');
+    }
+  }, [isAdminRouteNow, location.pathname]);
   const [loading, setLoading] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
+  const hasBootstrappedRef = useRef(false);
   const [orderRefreshTrigger, setOrderRefreshTrigger] = useState(0); // Trigger for dashboard refresh
 
   // Notification system
@@ -83,6 +145,16 @@ export function AppProvider({ children }) {
       return [];
     }
   });
+  const [savedForLater, setSavedForLaterState] = useState(() => {
+    try {
+      const raw = localStorage.getItem('savedForLater');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
   const cartHydratedRef = useRef(false);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -98,21 +170,8 @@ export function AppProvider({ children }) {
     }
   }, [cart]);
 
-  const [publicSettings, setPublicSettings] = useState(() => {
-    try {
-      const cached = sessionStorage.getItem('rerendet_cached_settings');
-      return cached ? JSON.parse(cached) : null;
-    } catch {
-      return null;
-    }
-  });
-  const [settingsLoading, setSettingsLoading] = useState(() => {
-    try {
-      return !sessionStorage.getItem('rerendet_cached_settings');
-    } catch {
-      return true;
-    }
-  });
+  const [publicSettings, setPublicSettings] = useState(readCachedPublicSettings);
+  const [settingsLoading, setSettingsLoading] = useState(() => !readCachedPublicSettings());
   const [globalMaintenance, setGlobalMaintenance] = useState(false);
 
   // Response interceptor to handle auth errors and maintenance
@@ -305,30 +364,43 @@ export function AppProvider({ children }) {
     const shouldSkipBroadcast = typeof role === 'boolean' ? role : skipBroadcast;
     const targetRole = typeof role === 'string' ? role : null;
 
+    let hadStoredAuth = false;
     if (!targetRole || targetRole === 'admin') {
+      if (localStorage.getItem('admin_auth')) hadStoredAuth = true;
       localStorage.removeItem('admin_auth');
     }
     if (!targetRole || targetRole === 'customer') {
+      if (localStorage.getItem('customer_auth')) hadStoredAuth = true;
       localStorage.removeItem('customer_auth');
-      setCartState([]);
+      if (user && userType !== 'admin') {
+        setCartState([]);
+      }
     }
+    if (localStorage.getItem('auth')) hadStoredAuth = true;
     localStorage.removeItem('auth');
     localStorage.removeItem('lastActivity');
 
     const currentIsAdmin = userType === 'admin' || user?.role === 'super-admin' || user?.role === 'admin';
-    const shouldClearMemory = !targetRole || (targetRole === 'admin' && currentIsAdmin) || (targetRole === 'customer' && !currentIsAdmin);
+    const isOnAdminRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
+    const shouldClearMemory =
+      !targetRole ||
+      (targetRole === 'admin' && (currentIsAdmin || isOnAdminRoute)) ||
+      (targetRole === 'customer' && (!currentIsAdmin || !isOnAdminRoute));
 
-    if (shouldClearMemory) {
+    const hadMemoryAuth = Boolean(user || token || tokenStore.get());
+
+    if (shouldClearMemory && hadMemoryAuth) {
       setUser(null);
       setToken(null);
       setUserType(null);
       setIsLocked(false);
       tokenStore.clear();
-      console.log('🔓 Auth cleared from memory for:', targetRole || 'all');
+    } else if (shouldClearMemory) {
+      tokenStore.clear();
     }
 
-    // Synchronize across tabs via BroadcastChannel with role payload
-    if (!shouldSkipBroadcast) {
+    // Synchronize across tabs only when an active session actually existed
+    if (!shouldSkipBroadcast && (hadMemoryAuth || hadStoredAuth)) {
       try {
         if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
           const bc = new BroadcastChannel('rerendet_auth_sync');
@@ -337,7 +409,7 @@ export function AppProvider({ children }) {
         }
       } catch (_) { }
     }
-  }, [userType, user]);
+  }, [userType, user, token]);
 
   // Map server-side cart to frontend structure
   const formatServerCart = useCallback((serverCart) => {
@@ -377,20 +449,30 @@ export function AppProvider({ children }) {
     });
   }, []);
 
-  // Set authentication
+  // Set authentication (strictly isolated: admin sessions never leak into storefront)
   const setAuth = useCallback((userData, authToken, type, skipBroadcast = false) => {
     if (!userData) {
       console.error('❌ Invalid auth data provided');
       return;
     }
 
-    const isAdmin = type === 'admin' || userData.userType === 'admin' || userData.role === 'admin' || userData.role === 'super-admin';
+    const isAdmin = type === 'admin' || isAdminAccount(userData);
     const effectiveType = isAdmin ? 'admin' : 'customer';
+    const onAdminRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
+
+    // Never allow an admin login to populate the public storefront state
+    if (!onAdminRoute && effectiveType === 'admin') {
+      try {
+        localStorage.setItem('admin_auth', JSON.stringify({ user: userData, userType: 'admin', token: authToken }));
+        if (authToken) tokenStore.set(authToken, 'admin');
+      } catch (_) {}
+      return;
+    }
 
     setUser(userData);
     if (authToken) {
       setToken(authToken);
-      tokenStore.set(authToken);
+      tokenStore.set(authToken, effectiveType);
     }
     setUserType(effectiveType);
     setIsLocked(false);
@@ -486,7 +568,7 @@ export function AppProvider({ children }) {
     setCartState(prevCart => {
       let itemPrice = product.price;
       let finalSize = selectedSize || product.size || product.selectedSize || '250g';
-      const finalGrind = selectedGrind || product.selectedGrind || product.grind || (product.roastLevel ? (product.defaultGrind || 'Whole Beans') : undefined);
+      const finalGrind = selectedGrind || product.selectedGrind || product.grind || (product.roastLevel ? (product.defaultGrind || 'Beans') : undefined);
 
       if (product.sizes && product.sizes.length > 0) {
         const selectedSizeData = product.sizes.find(size => size.size === finalSize);
@@ -627,6 +709,67 @@ export function AppProvider({ children }) {
     showInfo('Cart cleared');
 
   }, [showInfo]);
+
+  const saveForLater = useCallback((productId, size = null, grind = null) => {
+    setCartState((prevCart) => {
+      const target = prevCart.find((item) => {
+        const id = item.productId || item._id || item.id;
+        return id === productId && (!size || item.size === size) && (!grind || item.grind === grind);
+      });
+      if (!target) return prevCart;
+
+      setSavedForLaterState((prevSaved) => {
+        const exists = prevSaved.some((s) => {
+          const sid = s.productId || s._id || s.id;
+          return sid === productId && s.size === target.size && (s.grind || '') === (target.grind || '');
+        });
+        if (exists) return prevSaved;
+        return [...prevSaved, { ...target }];
+      });
+
+      return prevCart.filter((item) => item !== target);
+    });
+    showInfo('Saved for later');
+  }, [showInfo]);
+
+  const moveToCart = useCallback((productId, size = null, grind = null) => {
+    setSavedForLaterState((prevSaved) => {
+      const target = prevSaved.find((item) => {
+        const id = item.productId || item._id || item.id;
+        return id === productId && (!size || item.size === size) && (!grind || item.grind === grind);
+      });
+      if (!target) return prevSaved;
+
+      setCartState((prevCart) => {
+        const idx = prevCart.findIndex((c) => {
+          const cid = c.productId || c._id || c.id;
+          return cid === productId && c.size === target.size && (c.grind || '') === (target.grind || '');
+        });
+        if (idx > -1) {
+          const next = [...prevCart];
+          next[idx] = {
+            ...next[idx],
+            quantity: (next[idx].quantity || 1) + (target.quantity || 1),
+            itemTotal: next[idx].price * ((next[idx].quantity || 1) + (target.quantity || 1))
+          };
+          return next;
+        }
+        return [...prevCart, { ...target }];
+      });
+
+      return prevSaved.filter((item) => item !== target);
+    });
+    showSuccess('Moved back to cart');
+  }, [showSuccess]);
+
+  const removeSavedItem = useCallback((productId, size = null, grind = null) => {
+    setSavedForLaterState((prevSaved) =>
+      prevSaved.filter((item) => {
+        const id = item.productId || item._id || item.id;
+        return !(id === productId && (!size || item.size === size) && (!grind || item.grind === grind));
+      })
+    );
+  }, []);
 
   const getCartTotal = useCallback(() => {
     return cart.reduce((total, item) => total + (item.price * item.quantity), 0);
@@ -1027,80 +1170,73 @@ export function AppProvider({ children }) {
   const isCustomer = !!user; // Every authenticated user has customer store & purchasing capabilities
   const isAuthenticated = !!user && !!token;
 
-  // Polling for Real-time Order Updates
+    // Polling for Real-time Order Updates (only after auth bootstrap completes for customer sessions)
   useEffect(() => {
+    if (authLoading || !isAuthenticated || isAdmin) return undefined;
+
     let interval;
-    // We use a ref to store state without triggering re-renders loop
-    // But we need to persist this across renders.
-    // However, since this Effect depends on auth, it resets on login/logout which is fine.
-    // Using a Ref to hold known statuses to compare against.
+    let cancelled = false;
     const knownStatusRef = {};
 
-    if (isAuthenticated && isCustomer) {
-      const checkOrders = async () => {
-        try {
-          // Fetch latest 5 orders to check for updates
-          const response = await getMyOrders({ page: 1, limit: 5 });
-          const recentOrders = response.data?.orders || [];
+    const checkOrders = async () => {
+      if (cancelled || !tokenStore.get()) return;
+      try {
+        // Fetch latest 5 orders to check for updates
+        const response = await getMyOrders({ page: 1, limit: 5 });
+        const recentOrders = response.data?.orders || [];
 
-          let hasUpdates = false;
+        let hasUpdates = false;
 
-          recentOrders.forEach(order => {
-            // Create a composite hash to detect ANY change in status or fulfillment
-            const orderStateHash = `${order.status}|${order.fulfillmentStatus}|${order.paymentStatus}`;
-            const lastState = knownStatusRef[order._id];
+        recentOrders.forEach(order => {
+          const orderStateHash = `${order.status}|${order.fulfillmentStatus}|${order.paymentStatus}`;
+          const lastState = knownStatusRef[order._id];
 
-            // If we have seen this order before AND state is different
-            if (lastState && lastState !== orderStateHash) {
-              console.log(`🔔 Order Update: ${order.orderNumber} changed states.`);
-
-              // Play subtle notification sound
-              const AudioContext = window.AudioContext || window.webkitAudioContext;
-              if (AudioContext) {
-                const ctx = new AudioContext();
-                const osc = ctx.createOscillator();
-                const gain = ctx.createGain();
-                osc.connect(gain);
-                gain.connect(ctx.destination);
-                osc.type = 'sine';
-                osc.frequency.setValueAtTime(600, ctx.currentTime);
-                osc.frequency.exponentialRampToValueAtTime(1000, ctx.currentTime + 0.1);
-                gain.gain.setValueAtTime(0.1, ctx.currentTime);
-                gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
-                osc.start();
-                osc.stop(ctx.currentTime + 0.5);
-              }
-
-              // Format display status
-              const displayStatus = order.fulfillmentStatus !== 'unfulfilled'
-                ? order.fulfillmentStatus.toUpperCase()
-                : order.status.toUpperCase();
-
-              showInfo(`Update: Order #${order.orderNumber} is now ${displayStatus}`);
-              hasUpdates = true;
+          if (lastState && lastState !== orderStateHash) {
+            const AudioContext = window.AudioContext || window.webkitAudioContext;
+            if (AudioContext) {
+              const ctx = new AudioContext();
+              const osc = ctx.createOscillator();
+              const gain = ctx.createGain();
+              osc.connect(gain);
+              gain.connect(ctx.destination);
+              osc.type = 'sine';
+              osc.frequency.setValueAtTime(600, ctx.currentTime);
+              osc.frequency.exponentialRampToValueAtTime(1000, ctx.currentTime + 0.1);
+              gain.gain.setValueAtTime(0.1, ctx.currentTime);
+              gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
+              osc.start();
+              osc.stop(ctx.currentTime + 0.5);
             }
 
-            // Update known status with the hash
-            knownStatusRef[order._id] = orderStateHash;
-          });
+            const displayStatus = order.fulfillmentStatus !== 'unfulfilled'
+              ? order.fulfillmentStatus.toUpperCase()
+              : order.status.toUpperCase();
 
-          if (hasUpdates) {
-            setOrderRefreshTrigger(prev => prev + 1);
+            showInfo(`Update: Order #${order.orderNumber} is now ${displayStatus}`);
+            hasUpdates = true;
           }
 
-        } catch (error) {
-          // Silent fail on polling
-        }
-      };
+          knownStatusRef[order._id] = orderStateHash;
+        });
 
-      checkOrders(); // Initial run
-      interval = setInterval(checkOrders, 10000); // Poll every 10 seconds for real-time feel
-    }
+        if (hasUpdates) {
+          setOrderRefreshTrigger(prev => prev + 1);
+        }
+      } catch (error) {
+        if (error?.response?.status === 401 || error?.response?.status === 403) {
+          if (interval) clearInterval(interval);
+        }
+      }
+    };
+
+    checkOrders();
+    interval = setInterval(checkOrders, 15000);
 
     return () => {
+      cancelled = true;
       if (interval) clearInterval(interval);
     };
-  }, [isAuthenticated, isCustomer, showInfo]);
+  }, [authLoading, isAuthenticated, isAdmin, showInfo]);
 
   // Fetch My Orders
   const fetchUserOrders = useCallback(async (page = 1, limit = 10) => {
@@ -1264,13 +1400,13 @@ export function AppProvider({ children }) {
   // Fetch Public Settings
   const fetchPublicSettings = useCallback(async () => {
     try {
-      console.log('🌍 Fetching public settings...');
       const response = await getPublicSettings();
-      console.log('✅ Public settings fetched:', response.data.success);
       if (response.data.success) {
         setPublicSettings(response.data.data);
         try {
-          sessionStorage.setItem('rerendet_cached_settings', JSON.stringify(response.data.data));
+          const serialized = JSON.stringify(response.data.data);
+          localStorage.setItem('rerendet_cached_settings', serialized);
+          sessionStorage.setItem('rerendet_cached_settings', serialized);
         } catch (e) {
           // ignore quota limits
         }
@@ -1282,17 +1418,13 @@ export function AppProvider({ children }) {
         }
       }
     } catch (error) {
-      console.error('❌ Failed to fetch public settings:', error.message);
-
       if (error.response?.status === 503) {
         setGlobalMaintenance(true);
-        // We set dummy settings object to satisfy maintenance checks
         setPublicSettings({
           maintenance: { enabled: true, message: error.response.data?.message }
         });
       } else {
-        // Fallback settings to avoid blocking app if server is just being weird
-        setPublicSettings({
+        setPublicSettings(prev => prev || {
           maintenance: { enabled: false }
         });
       }
@@ -1308,17 +1440,19 @@ export function AppProvider({ children }) {
       const isAdminRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
 
       if (expiredScope && ((isAdminRoute && expiredScope === 'customer') || (!isAdminRoute && expiredScope === 'admin'))) {
-        console.log(`ℹ️ Ignoring auth-expired event for ${expiredScope} on ${isAdminRoute ? 'admin' : 'store'} route`);
         return;
       }
 
-      console.warn('⚠️ Session expired event received. Clearing authentication for active scope...');
       const roleToClear = isAdminRoute ? 'admin' : 'customer';
       clearAuth(roleToClear, false);
-      showWarning('Your session has expired. Please log in again.');
-      if (!isAdminRoute) {
-        setShowAuthModal(true);
-        setAuthView('login');
+
+      // Only notify/prompt login if session expired during active usage after boot
+      if (hasBootstrappedRef.current) {
+        showWarning('Your session has expired. Please log in again.');
+        if (!isAdminRoute) {
+          setShowAuthModal(true);
+          setAuthView('login');
+        }
       }
     };
 
@@ -1348,20 +1482,18 @@ export function AppProvider({ children }) {
           if (event.data.type === 'LOGOUT') {
             const logoutRole = event.data.role;
             if (!logoutRole || (isAdminRoute && logoutRole === 'admin') || (!isAdminRoute && logoutRole === 'customer')) {
-              console.log('🔄 Logout synchronized across tabs for role:', logoutRole || 'all');
               clearAuth(logoutRole, true);
             }
           } else if (event.data.type === 'LOGIN' && event.data.user) {
             const loginRole = event.data.role;
             if ((isAdminRoute && loginRole === 'admin') || (!isAdminRoute && loginRole === 'customer')) {
-              console.log('🔄 Login synchronized across tabs for:', event.data.user.email);
               setAuth(event.data.user, event.data.token, event.data.role, true);
             }
           }
         };
       }
     } catch (e) {
-      console.warn('BroadcastChannel error:', e);
+      // BroadcastChannel unavailable
     }
 
     return () => {
@@ -1369,7 +1501,7 @@ export function AppProvider({ children }) {
     };
   }, [clearAuth, setAuth]);
 
-  // Initialize auth — persistent session via HttpOnly cookies and silent refresh
+  // Initialize auth & public settings in parallel
   useEffect(() => {
     let isMounted = true;
 
@@ -1381,73 +1513,32 @@ export function AppProvider({ children }) {
       const authScope = isAdminRoute ? 'admin' : 'customer';
 
       try {
-        console.log('🚀 Initializing persistent auth & application state for scope:', authScope);
         setAuthLoading(true);
 
-        // 1. Fetch public settings
-        await fetchPublicSettings();
+        const [, refreshResult] = await Promise.all([
+          fetchPublicSettings(),
+          silentRefreshSession(authScope, { silentCheck: true }).catch(() => ({ authenticated: false }))
+        ]);
 
-        // 2. Persistent Authentication check via direct silent refresh
-        let sessionRestored = false;
-
-        try {
-          const { default: axios } = await import('axios');
-          let apiBase = import.meta.env.VITE_API_URL || '/api';
-          if (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
-            if (apiBase.includes('localhost') || apiBase.includes('127.0.0.1')) {
-              apiBase = '/api';
+        if (isMounted) {
+          if (refreshResult?.authenticated && refreshResult.token && refreshResult.user) {
+            const userData = refreshResult.user;
+            const refreshedIsAdmin = isAdminAccount(userData);
+            if (!isAdminRoute && refreshedIsAdmin) {
+              clearAuth('customer', true);
+            } else {
+              setAuth(userData, refreshResult.token, refreshedIsAdmin ? 'admin' : 'customer', true);
             }
-          }
-          const refreshEndpoint = apiBase.endsWith('/') ? `${apiBase}auth/refresh` : `${apiBase}/auth/refresh`;
-
-          const refreshRes = await axios.post(
-            refreshEndpoint,
-            {},
-            {
-              withCredentials: true,
-              headers: {
-                'X-Requested-With': 'XMLHttpRequest',
-                'X-Auth-Scope': authScope
-              }
-            }
-          );
-
-          if (refreshRes.data?.success && refreshRes.data?.data?.token) {
-            const userData = refreshRes.data.data.user;
-            const newToken = refreshRes.data.data.token;
-            if (isMounted) {
-              setAuth(userData, newToken, userData.userType || userData.role, true);
-              sessionRestored = true;
-              console.log('✅ Persistent session restored for:', userData.email);
-            }
-          } else if (refreshRes.data?.authenticated === false && isMounted) {
-            clearAuth(authScope, true);
-          }
-        } catch (refreshErr) {
-          // Normal guest visitor or expired session — no noisy alerts
-          console.log('ℹ️ No active persistent refresh session found (guest visitor or expired)');
-          if (
-            refreshErr.response?.status === 401 ||
-            refreshErr.response?.status === 403 ||
-            refreshErr.response?.data?.code === 'TOKEN_REUSE_DETECTED'
-          ) {
-            clearAuth(authScope, true);
-          }
-        }
-
-        // If no session restored from silent refresh, only clear auth if there's no valid local session
-        if (!sessionRestored && isMounted) {
-          const currentToken = tokenStore.get();
-          const targetKey = isAdminRoute ? 'admin_auth' : 'customer_auth';
-          const currentLocalAuth = localStorage.getItem(targetKey) || localStorage.getItem('auth');
-          if (!currentToken && !currentLocalAuth) {
-            clearAuth(authScope, true);
           } else {
-            console.log('ℹ️ Retaining local active session state');
+            // Only retain local session if we hold an unexpired scoped JWT
+            const currentToken = tokenStore.get(authScope);
+            if (!isJwtUnexpired(currentToken)) {
+              clearAuth(authScope, true);
+            }
           }
         }
 
-        // 3. Initialize cart
+        // Initialize cart from localStorage if empty
         const storedCart = localStorage.getItem('cart');
         if (storedCart) {
           try {
@@ -1465,9 +1556,9 @@ export function AppProvider({ children }) {
       } catch (error) {
         console.error('Initialization error:', error);
       } finally {
+        hasBootstrappedRef.current = true;
         setAuthLoading(false);
         setSettingsLoading(false);
-        console.log('🏁 Auth and application initialization completed');
       }
     };
 
@@ -1481,17 +1572,24 @@ export function AppProvider({ children }) {
   useEffect(() => {
     try {
       localStorage.setItem('cart', JSON.stringify(cart));
+      localStorage.setItem('savedForLater', JSON.stringify(savedForLater));
     } catch (error) {
       console.error('Error saving cart to localStorage:', error);
     }
 
-    if (!cartHydratedRef.current) return undefined;
+    if (!cartHydratedRef.current || isAdmin) return undefined;
     const timer = setTimeout(async () => {
       try {
         const response = await apiSyncCart({
           items: cart.map(item => ({
             productId: item.productId || item._id,
             qty: item.quantity,
+            size: item.size,
+            grind: item.grind
+          })),
+          savedForLater: savedForLater.map(item => ({
+            productId: item.productId || item._id,
+            qty: item.quantity || 1,
             size: item.size,
             grind: item.grind
           }))
@@ -1506,45 +1604,67 @@ export function AppProvider({ children }) {
           item.price,
           item.availableStock
         ]));
-        if (signature(savedCart) !== signature(cart)) {
-          setCartState(savedCart);
+        // Safe guard: only update if server returns items or if local cart was intentionally cleared
+        if (savedCart.length > 0 || cart.length === 0) {
+          if (signature(savedCart) !== signature(cart)) {
+            setCartState(savedCart);
+          }
         }
       } catch (error) {
         console.error('Cart synchronization failed:', error);
-        showError(error.response?.data?.message || 'Your cart could not be saved. Please try again.');
       }
     }, 250);
     return () => clearTimeout(timer);
-  }, [cart, formatServerCart, showError]);
+  }, [cart, savedForLater, formatServerCart, isAdmin]);
 
   useEffect(() => {
-    if (authLoading) return undefined;
+    if (authLoading || isAdmin) return undefined;
     let active = true;
     const localCart = cart;
+    const localSaved = savedForLater;
 
     const loadCart = async () => {
       try {
         const response = await apiGetCart();
         const serverItems = response.data?.data?.items || [];
-        if (serverItems.length > 0 || localCart.length === 0) {
-          if (active) setCartState(formatServerCart(serverItems));
-        } else {
+        const serverSaved = response.data?.data?.savedForLater || [];
+        if (serverItems.length > 0) {
+          if (active) {
+            setCartState(formatServerCart(serverItems));
+            if (serverSaved.length > 0 || localSaved.length === 0) {
+              setSavedForLaterState(formatServerCart(serverSaved));
+            }
+          }
+        } else if (localCart.length > 0) {
           const synced = await apiSyncCart({
             items: localCart.map(item => ({
               productId: item.productId || item._id,
               qty: item.quantity,
               size: item.size,
               grind: item.grind
+            })),
+            savedForLater: localSaved.map(item => ({
+              productId: item.productId || item._id,
+              qty: item.quantity || 1,
+              size: item.size,
+              grind: item.grind
             }))
           });
-          if (active) {
-            setCartState(formatServerCart(synced.data?.data?.items || []));
+          if (active && synced.data?.data?.items?.length > 0) {
+            setCartState(formatServerCart(synced.data.data.items));
+            setSavedForLaterState(formatServerCart(synced.data?.data?.savedForLater || []));
           }
         }
       } catch (error) {
-        console.error('Cart initialization failed:', error);
-        if (active) {
-          showError(error.response?.data?.message || 'Your saved cart could not be loaded.');
+        console.warn('Cart initialization notice:', error?.message);
+        if (active && localCart.length === 0) {
+          try {
+            const fallback = await api.get('/api/cart');
+            setCartState(formatServerCart(fallback.data?.data?.items || []));
+            setSavedForLaterState(formatServerCart(fallback.data?.data?.savedForLater || []));
+          } catch {
+            // keep safe state
+          }
         }
       } finally {
         if (active) cartHydratedRef.current = true;
@@ -1555,7 +1675,7 @@ export function AppProvider({ children }) {
     return () => {
       active = false;
     };
-  }, [authLoading, user?._id, formatServerCart, showError]);
+  }, [authLoading, isAdmin, user?._id, formatServerCart]);
 
 
 
@@ -1624,6 +1744,7 @@ export function AppProvider({ children }) {
 
     // Cart state
     cart,
+    savedForLater,
     isCartOpen,
     cartCount,
     mobileMenuOpen,
@@ -1632,6 +1753,9 @@ export function AppProvider({ children }) {
     addToCart,
     removeFromCart,
     updateCartQuantity,
+    saveForLater,
+    moveToCart,
+    removeSavedItem,
     clearCart,
     getCartTotal,
     getCartItemCount,
@@ -1659,13 +1783,13 @@ export function AppProvider({ children }) {
   }), [
     user, token, userType, loading, authLoading, isAuthenticated, isAdmin, isSuperAdmin, isCustomer, isLocked,
     notifications, alert,
-    cart, isCartOpen, cartCount, mobileMenuOpen,
+    cart, savedForLater, isCartOpen, cartCount, mobileMenuOpen,
     showAuthModal, authView,
     addNotification, removeNotification, clearNotifications, showSuccess, showError, showWarning, showInfo,
     showAlert, hideAlert,
     login, loginWithGoogle, loginAdmin, verifyAdmin2FA, register, logout, clearAuth, unlockSession,
     updateUserProfile, updateUserAddresses, changeUserPassword, deleteAccount, fetchUserOrders,
-    addToCart, removeFromCart, updateCartQuantity, clearCart, getCartTotal, getCartItemCount, validateCartWithServer,
+    addToCart, removeFromCart, updateCartQuantity, saveForLater, moveToCart, removeSavedItem, clearCart, getCartTotal, getCartItemCount, validateCartWithServer,
     openCart, closeCart, toggleCart, setMobileMenuOpenState,
     fetchDashboardStats, fetchSalesAnalytics, fetchAdminUsers, updateUserRole, deleteUser, unlockAccount, resetUserSecurity, togglePasswordUnlock, fetchAdminOrders, fetchAdminProducts,
     publicSettings, settingsLoading, fetchPublicSettings, globalMaintenance,

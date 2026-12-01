@@ -22,7 +22,7 @@
   --cust-border-light: #ECE5DC;
 
   --cust-sb-bg: #1c120c;
-  --cust-sb-card-bg: #251812;
+  --cust-sb-card-bg: #242634;
   --cust-sb-border: rgba(212, 175, 55, 0.16);
 
   --shadow-sm: 0 2px 10px rgba(111, 78, 55, 0.04);
@@ -31,30 +31,30 @@
 }
 
 [data-theme='dark'] {
-  --cust-bg-home: #201104;
-  --cust-bg-surface: #341d0e;
-  --cust-bg-card: #2c180b;
-  --cust-bg-input: #1a0d03;
-  --cust-bg-deep: #160b02;
+  --cust-bg-home: #15161D;
+  --cust-bg-surface: #1E202A;
+  --cust-bg-card: #242634;
+  --cust-bg-input: #1A1C24;
+  --cust-bg-deep: #101116;
 
-  --cust-text: #fffaf5;
-  --cust-text-muted: #dfccba;
-  --cust-text-dim: #bfa58f;
-  --cust-gold: #d8964e;
-  --cust-gold-dark: #b87c3a;
-  --cust-gold-light: #f5c88c;
+  --cust-text: #FFFFFF;
+  --cust-text-muted: #A1A1AA;
+  --cust-text-dim: #71717A;
+  --cust-gold: #D4A359;
+  --cust-gold-dark: #B88538;
+  --cust-gold-light: #F0CA85;
 
-  --cust-border: rgba(216, 150, 78, 0.22);
-  --cust-border-subtle: rgba(216, 150, 78, 0.15);
-  --cust-border-light: rgba(216, 150, 78, 0.1);
+  --cust-border: rgba(255, 255, 255, 0.12);
+  --cust-border-subtle: rgba(255, 255, 255, 0.06);
+  --cust-border-light: rgba(255, 255, 255, 0.08);
 
-  --cust-sb-bg: #201104;
-  --cust-sb-card-bg: #2c180b;
-  --cust-sb-border: rgba(216, 150, 78, 0.25);
+  --cust-sb-bg: #1A1C24;
+  --cust-sb-card-bg: #242634;
+  --cust-sb-border: rgba(255, 255, 255, 0.1);
 
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.6);
-  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.75);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.5);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.7);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.85);
 }
 
 /* ════ Master Layout Wrapper ═════════════════════════════════════════ */
@@ -316,24 +316,24 @@
 
 .portal-nav-pill.active {
   background: #caa058;
-  color: #1a120b;
+  color: #15161D;
   font-weight: 600;
   box-shadow: 0 4px 14px rgba(202, 160, 88, 0.28);
 }
 
 .portal-nav-pill.active .pill-icon {
-  color: #1a120b;
+  color: #15161D;
 }
 
 .portal-nav-pill.active .pill-label {
-  color: #1a120b;
+  color: #15161D;
 }
 
 .pill-active-arrow {
   margin-left: auto;
   font-size: 0.88rem;
   font-weight: 700;
-  color: #1a120b;
+  color: #15161D;
   line-height: 1;
 }
 
@@ -416,7 +416,7 @@
 }
 
 [data-theme='dark'] .rc-dash-title {
-  color: #FFFAF5;
+  color: #FFFFFF;
 }
 
 .rc-title-name {
@@ -431,7 +431,7 @@
 }
 
 [data-theme='dark'] .rc-dash-sub {
-  color: #DFCCBA;
+  color: #A1A1AA;
 }
 
 .rc-dash-subnote {
@@ -481,9 +481,9 @@
 }
 
 [data-theme='dark'] .rc-btn-white {
-  background: #251812;
-  border-color: rgba(216, 150, 78, 0.25);
-  color: #FFFAF5;
+  background: #242634;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #FFFFFF;
 }
 
 .rc-btn-white:hover {
@@ -493,8 +493,9 @@
 }
 
 [data-theme='dark'] .rc-btn-white:hover {
-  background: #341d0e;
-  border-color: #d8964e;
+  background: #1C1C22;
+  border-color: #D4A359;
+  color: #D4A359;
 }
 
 .rc-card-white {
@@ -510,10 +511,10 @@
 }
 
 [data-theme='dark'] .rc-card-white {
-  background: #251812;
-  border-color: rgba(216, 150, 78, 0.22);
-  color: #FFFAF5;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  background: #242634;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #FFFFFF;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
 }
 
 .rc-badge-default {
@@ -1636,9 +1637,9 @@
 }
 
 [data-theme='dark'] .portal-mobile-app-header {
-  background: rgba(37, 24, 18, 0.95);
-  border-color: rgba(212, 175, 55, 0.22);
-  box-shadow: 0 8px 25px rgba(0, 0, 0, 0.5);
+  background: rgba(12, 12, 16, 0.95);
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 8px 25px rgba(0, 0, 0, 0.7);
 }
 
 .portal-mobile-brand-pill {
@@ -1682,7 +1683,7 @@
 }
 
 [data-theme='dark'] .portal-mobile-current-tab {
-  color: #FFFAF5;
+  color: #FFFFFF;
 }
 
 .portal-mobile-header-actions {
@@ -1774,7 +1775,7 @@
     z-index: 9999 !important;
     height: calc(64px + env(safe-area-inset-bottom, 8px)) !important;
     padding-bottom: env(safe-area-inset-bottom, 8px) !important;
-    background: #140d08 !important;
+    background: #15161D !important;
     border-top: 1px solid rgba(212, 175, 55, 0.25) !important;
     box-shadow: 0 -10px 35px rgba(0, 0, 0, 0.65) !important;
     align-items: center;
@@ -1868,13 +1869,13 @@
     padding: 0 4px;
     border-radius: 999px;
     background: #D4AF37;
-    color: #140d08;
+    color: #15161D;
     font-size: 0.6rem;
     font-weight: 800;
     display: flex;
     align-items: center;
     justify-content: center;
-    border: 2px solid #140d08;
+    border: 2px solid #15161D;
   }
 
   .portal-bottom-alert-dot {
@@ -1885,7 +1886,7 @@
     height: 7px;
     border-radius: 50%;
     background: #EAB308;
-    border: 1.5px solid #140d08;
+    border: 1.5px solid #15161D;
   }
 }
 
@@ -1927,7 +1928,7 @@
 }
 
 [data-theme='dark'] .rc-stat-label {
-  color: #BFA58F;
+  color: #A1A1AA;
 }
 
 .rc-stat-icon {
@@ -1936,7 +1937,7 @@
 }
 
 [data-theme='dark'] .rc-stat-icon {
-  color: #BFA58F;
+  color: #A1A1AA;
 }
 
 .rc-stat-number {
@@ -1949,7 +1950,7 @@
 }
 
 [data-theme='dark'] .rc-stat-number {
-  color: #FFFAF5;
+  color: #FFFFFF;
 }
 
 .rc-stat-number.security-fortified {
@@ -1969,7 +1970,7 @@
 }
 
 [data-theme='dark'] .rc-stat-bottom {
-  color: #DFCCBA;
+  color: #A1A1AA;
 }
 
 .rc-stat-arrow-link {
@@ -2079,7 +2080,7 @@
 }
 
 [data-theme='dark'] .rc-card-title {
-  color: #FFFAF5;
+  color: #FFFFFF;
 }
 
 .rc-card-desc {
@@ -2089,7 +2090,7 @@
 }
 
 [data-theme='dark'] .rc-card-desc {
-  color: #C4B5A5;
+  color: #A1A1AA;
 }
 
 /* Activity Section */
@@ -2115,7 +2116,7 @@
 }
 
 [data-theme='dark'] .rc-activity-eyebrow {
-  color: #BFA58F;
+  color: #A1A1AA;
 }
 
 .rc-section-heading {
@@ -2127,7 +2128,7 @@
 }
 
 [data-theme='dark'] .rc-section-heading {
-  color: #FFFAF5;
+  color: #FFFFFF;
 }
 
 .rc-history-link-btn {
@@ -2173,7 +2174,7 @@
 }
 
 [data-theme='dark'] .rc-order-ref-title {
-  color: #FFFAF5;
+  color: #FFFFFF;
 }
 
 .rc-order-sep {
@@ -2187,7 +2188,7 @@
 }
 
 [data-theme='dark'] .rc-order-date-text {
-  color: #BFA58F;
+  color: #A1A1AA;
 }
 
 .rc-order-summary-row {
@@ -2213,7 +2214,7 @@
 }
 
 [data-theme='dark'] .rc-order-amount-label {
-  color: #BFA58F;
+  color: #A1A1AA;
 }
 
 .rc-order-amount-value {
@@ -2274,7 +2275,7 @@
 }
 
 [data-theme='dark'] .rc-standing-title {
-  color: #FFFAF5;
+  color: #FFFFFF;
 }
 
 .rc-standing-desc {
@@ -2284,7 +2285,7 @@
 }
 
 [data-theme='dark'] .rc-standing-desc {
-  color: #C4B5A5;
+  color: #A1A1AA;
 }
 
 .rc-standing-badge {
@@ -2324,7 +2325,7 @@
 }
 
 [data-theme='dark'] .rc-no-orders-title {
-  color: #FFFAF5;
+  color: #FFFFFF;
 }
 
 .rc-no-orders-desc {
@@ -2335,7 +2336,7 @@
 }
 
 [data-theme='dark'] .rc-no-orders-desc {
-  color: #C4B5A5;
+  color: #A1A1AA;
 }
 
 /* ==========================================================================
@@ -6014,5 +6015,156 @@ input:checked+.slider:before {
   .ord-action-btn {
     flex: 1;
     justify-content: center;
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   CUSTOMER DASHBOARD — MOBILE ANTI-COLLISION & RESPONSIVE POLISH
+══════════════════════════════════════════════════════════════════ */
+@media (max-width: 1024px) {
+  .portal-master-wrapper,
+  .portal-container,
+  .portal-main-canvas,
+  .portal-content-body {
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    overflow-x: clip;
+  }
+
+  .portal-main-canvas {
+    width: 100%;
+    padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  .portal-mobile-app-header {
+    display: flex !important;
+    gap: 0.65rem;
+    padding: 0.65rem 0.85rem;
+  }
+
+  .portal-mobile-brand-pill {
+    min-width: 0;
+    flex: 1;
+    gap: 0.6rem;
+  }
+
+  .portal-mobile-titles {
+    min-width: 0;
+  }
+
+  .portal-mobile-current-tab {
+    font-size: 0.96rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .portal-mobile-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+  }
+
+  .portal-mobile-store-btn {
+    padding: 0.45rem 0.7rem;
+    font-size: 0.78rem;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 768px) {
+  .portal-container {
+    padding: 0.85rem 0.85rem 1.5rem !important;
+    gap: 0 !important;
+  }
+
+  /* Prevent card headers and action toolbars from colliding across all tabs */
+  .portal-content-body header,
+  .portal-content-body .tab-header,
+  .portal-content-body .ov-header,
+  .portal-content-body .ord-card-header,
+  .portal-content-body .ord-card-footer,
+  .portal-content-body .addr-header,
+  .portal-content-body .addr-card-header,
+  .portal-content-body .addr-card-actions,
+  .portal-content-body .wallet-header,
+  .portal-content-body .profile-header,
+  .portal-content-body .sec-header,
+  .portal-content-body .sec-card-head,
+  .portal-content-body .tickets-header,
+  .portal-content-body .ticket-card-head {
+    flex-wrap: wrap !important;
+    gap: 0.65rem !important;
+  }
+
+  /* Multi-column grids inside customer tabs collapse cleanly */
+  .portal-content-body .addr-grid,
+  .portal-content-body .profile-form-grid,
+  .portal-content-body .sec-grid,
+  .portal-content-body .wallet-grid,
+  .portal-content-body .ov-metrics-row,
+  .portal-content-body .ov-split-grid,
+  .portal-content-body .ord-summary-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  /* Action button groups wrap cleanly instead of colliding */
+  .portal-content-body .ord-actions,
+  .portal-content-body .ord-card-actions,
+  .portal-content-body .addr-card-actions,
+  .portal-content-body .profile-actions,
+  .portal-content-body .wallet-actions,
+  .portal-content-body .sec-actions {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 0.55rem !important;
+    width: 100%;
+  }
+
+  .portal-content-body .ord-actions > button,
+  .portal-content-body .ord-actions > a,
+  .portal-content-body .ord-card-actions > button,
+  .portal-content-body .ord-card-actions > a {
+    flex: 1 1 140px;
+    justify-content: center;
+    text-align: center;
+  }
+
+  .portal-canvas-footer {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 0.35rem;
+    padding: 1rem 0 0.5rem;
+  }
+
+  /* Bottom bar crisp spacing on narrow phones */
+  .portal-mobile-bottom-bar {
+    padding-left: 0.25rem;
+    padding-right: 0.25rem;
+    gap: 0.15rem;
+  }
+
+  .portal-bottom-nav-item {
+    min-width: 0;
+    flex: 1;
+    padding: 0.35rem 0.2rem;
+  }
+
+  .portal-bottom-nav-label {
+    font-size: 0.66rem;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 420px) {
+  .portal-mobile-store-btn span {
+    display: none;
+  }
+
+  .portal-mobile-badge {
+    display: none;
   }
 }

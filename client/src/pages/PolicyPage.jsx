@@ -1,5 +1,6 @@
 import React, { useState, useContext, useEffect } from 'react';
 import { AppContext } from '../context/AppContext';
+import { getAdminWhatsAppNumber } from '../utils/whatsappHelper';
 import { Link, useLocation } from 'react-router-dom';
 import {
   FaShieldAlt,
@@ -25,7 +26,7 @@ const POLICY_DETAILS = {
     tagline: 'Fulfillment & Express Delivery',
     summary: "There's an update in our delivery terms to ensure your highland coffee arrives fresher and faster across all Kenyan counties.",
     faqQuestion: 'What does this mean for me?',
-    faqAnswer: 'Your coffee is custom-roasted and dispatched within 24 hours. Nairobi deliveries arrive within 12-24 hours; countrywide express hubs arrive within 24-48 hours with live SMS tracking.',
+    faqAnswer: 'Your coffee is custom-roasted and dispatched within 24 hours. Nairobi deliveries arrive within 12-24 hours; countrywide express hubs arrive within 24-48 hours with live email tracking.',
     card1Label: 'Dispatch & Roasting Schedule',
     card1Excerpt: 'All coffee is roasted in dedicated small batches upon order confirmation. Orders placed before 12:00 PM are queued for same-day roasting and handover to express couriers within 24 hours.',
     card2Label: 'County Delivery & Live Tracking',
@@ -307,7 +308,7 @@ const PolicyPage = ({ type, title }) => {
     ));
   };
 
-  const contactPhone = (publicSettings?.contact?.whatsapp || publicSettings?.contact?.phone || '+254700000000').replace(/[^0-9]/g, '');
+  const contactPhone = getAdminWhatsAppNumber(publicSettings);
 
   return (
     <div className="policy-inspire-page">

@@ -5,26 +5,47 @@ const orderItemSchema = new mongoose.Schema({
   product: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Product',
-    required: true
+    required: false
+  },
+  productId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Product',
+    required: false
   },
   name: { type: String, required: true },
-  price: { type: Number, required: true },
-  quantity: { type: Number, required: true, min: 1 },
-  image: { type: String, required: true },
-  size: { type: String, required: true },
+  price: { type: Number, required: false },
+  unitPrice: { type: Number, required: false },
+  quantity: { type: Number, required: false, min: 1 },
+  qty: { type: Number, required: false, min: 1 },
+  image: { type: String, default: '/default-product.jpg' },
+  size: { type: String, default: 'Standard' },
   grind: { type: String },
-  itemTotal: { type: Number, required: true }
+  itemTotal: { type: Number, required: false }
 });
 
+const contactSchema = new mongoose.Schema({
+  name: { type: String, trim: true },
+  phone: { type: String, trim: true },
+  email: { type: String, trim: true, lowercase: true }
+}, { _id: false });
+
+const shippingSchema = new mongoose.Schema({
+  county: { type: String, trim: true },
+  town: { type: String, trim: true },
+  address: { type: String, trim: true },
+  country: { type: String, default: 'Kenya' }
+}, { _id: false });
+
 const shippingAddressSchema = new mongoose.Schema({
-  firstName: { type: String, required: true },
-  lastName: { type: String, required: true },
-  email: { type: String, required: true },
-  phone: { type: String, required: true },
-  country: { type: String, required: true },
+  firstName: { type: String, required: false },
+  lastName: { type: String, required: false },
+  name: { type: String, required: false },
+  email: { type: String, required: false },
+  phone: { type: String, required: false },
+  country: { type: String, default: 'Kenya' },
   county: { type: String },
   town: { type: String },
-  address: { type: String, required: true },
+  address: { type: String, required: false },
   city: { type: String }, // Keep for legacy
   postalCode: { type: String },
   landmark: { type: String }
@@ -45,16 +66,46 @@ const orderSchema = new mongoose.Schema({
   user: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
-    required: true
+    required: false,
+    default: null
   },
+  userId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    required: false,
+    default: null,
+    index: true
+  },
+  guestTokenHash: {
+    type: String,
+    default: null,
+    index: true
+  },
+  accessTokenHash: {
+    type: String,
+    default: null,
+    index: true
+  },
+  contact: contactSchema,
+  shipping: shippingSchema,
   items: [orderItemSchema],
   shippingAddress: shippingAddressSchema,
 
   // Financials
-  subtotal: { type: Number, required: true },
+  itemsTotal: { type: Number, default: 0 },
+  discount: { type: Number, default: 0 },
+  subtotal: { type: Number, required: true, default: 0 },
   shippingCost: { type: Number, required: true, default: 0 },
   tax: { type: Number, required: true, default: 0 },
   total: { type: Number, required: true },
+
+  // Canonical guest-checkout status: pending_payment | paid | failed | cancelled | fulfilled
+  status: {
+    type: String,
+    enum: ['pending_payment', 'paid', 'failed', 'cancelled', 'fulfilled', 'Confirmed', 'Processing', 'Shipped', 'Delivered', 'Cancelled', 'Returned'],
+    default: 'pending_payment',
+    index: true
+  },
 
   // === GRANULAR STATUS FIELDS ===
 
@@ -81,7 +132,20 @@ const orderSchema = new mongoose.Schema({
     mpesaCode: { type: String, trim: true, uppercase: true },
     customerPhone: { type: String, trim: true },
     notes: { type: String, trim: true },
-    reportedCount: { type: Number, default: 0 }
+    reportedCount: { type: Number, default: 0 },
+    submittedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    rejectionCount: { type: Number, default: 0 },
+    lastRejectedCode: { type: String, trim: true, uppercase: true, default: null },
+    lastRejectionReason: { type: String, trim: true, default: null },
+    rejectedAt: { type: Date, default: null },
+    rejectedHistory: [
+      {
+        mpesaCode: { type: String, trim: true, uppercase: true },
+        reason: { type: String, trim: true },
+        rejectedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        rejectedAt: { type: Date, default: Date.now }
+      }
+    ]
   },
 
   // Manual Paybill Confirmation Details (latest/aggregate for backward compatibility)
@@ -164,10 +228,45 @@ const orderSchema = new mongoose.Schema({
     default: false
   },
 
+  // Stock Reservation Policy (Configurable SLA & Extensions)
+  reservationStartedAt: {
+    type: Date,
+    default: Date.now
+  },
+  reservationExpiresAt: {
+    type: Date,
+    index: true
+  },
+  reservationExtended: {
+    type: Boolean,
+    default: false
+  },
+  reservationExtendedAt: {
+    type: Date
+  },
+  slaBreachAlerted: {
+    type: Boolean,
+    default: false
+  },
+  capAlerted: {
+    type: Boolean,
+    default: false
+  },
+
+  // Unified Payment Ledger Aggregates
+  totalPaid: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
+  outstandingBalance: {
+    type: Number
+  },
+
   // Fulfillment Lifecycle (Packing & Delivery)
   fulfillmentStatus: {
     type: String,
-    enum: ['unfulfilled', 'packed', 'shipped', 'delivered', 'returned'],
+    enum: ['unfulfilled', 'received', 'roasting', 'packed', 'shipped', 'out_for_delivery', 'delivered', 'returned'],
     default: 'unfulfilled',
     index: true
   },
@@ -245,26 +344,97 @@ const orderSchema = new mongoose.Schema({
   toObject: { virtuals: true }
 });
 
-// Backward Compatibility Virtual for 'status'
-orderSchema.virtual('status').get(function () {
-  if (this.orderStatus === 'cancelled') return 'Cancelled';
-  if (this.fulfillmentStatus === 'returned') return 'Returned';
-  if (this.fulfillmentStatus === 'delivered') return 'Delivered';
-  if (this.fulfillmentStatus === 'shipped') return 'Shipped';
-  if (this.fulfillmentStatus === 'packed') return 'Processing';
+// Synchronize new guest-checkout fields and legacy fields
+orderSchema.pre('validate', function (next) {
+  if (this.userId && !this.user) {
+    this.user = this.userId;
+  } else if (this.user && !this.userId) {
+    this.userId = this.user;
+  }
 
-  // If we reach here, it's either confirmed (paid/CoD) or pending
-  // We treat all open uncancelled orders as 'Confirmed' at minimum once placed
-  return 'Confirmed';
+  if (this.itemsTotal && !this.subtotal) {
+    this.subtotal = this.itemsTotal;
+  } else if (this.subtotal && !this.itemsTotal) {
+    this.itemsTotal = this.subtotal;
+  }
+
+  if (this.discount && !this.discountAmount) {
+    this.discountAmount = this.discount;
+  } else if (this.discountAmount && !this.discount) {
+    this.discount = this.discountAmount;
+  }
+
+  if (typeof this.deliveryFee === 'number' && !this.shippingCost) {
+    this.shippingCost = this.deliveryFee;
+  } else if (typeof this.shippingCost === 'number' && !this.deliveryFee) {
+    this.deliveryFee = this.shippingCost;
+  }
+
+  if (typeof this.total === 'number') {
+    if (typeof this.totalPaid !== 'number') this.totalPaid = 0;
+    this.outstandingBalance = Math.max(0, this.total - this.totalPaid);
+  }
+
+  if (Array.isArray(this.items)) {
+    this.items.forEach((item) => {
+      if (item.productId && !item.product) item.product = item.productId;
+      if (item.product && !item.productId) item.productId = item.product;
+      if (item.unitPrice !== undefined && item.price === undefined) item.price = item.unitPrice;
+      if (item.price !== undefined && item.unitPrice === undefined) item.unitPrice = item.price;
+      if (item.qty !== undefined && item.quantity === undefined) item.quantity = item.qty;
+      if (item.quantity !== undefined && item.qty === undefined) item.qty = item.quantity;
+      if (item.itemTotal === undefined) {
+        item.itemTotal = (Number(item.unitPrice ?? item.price) || 0) * (Number(item.qty ?? item.quantity) || 1);
+      }
+    });
+  }
+
+  if (this.contact || this.shipping) {
+    if (!this.shippingAddress) this.shippingAddress = {};
+    if (this.contact?.name && !this.shippingAddress.name) {
+      this.shippingAddress.name = this.contact.name;
+    }
+    if (this.contact?.phone && !this.shippingAddress.phone) {
+      this.shippingAddress.phone = this.contact.phone;
+    }
+    if (this.contact?.email && !this.shippingAddress.email) {
+      this.shippingAddress.email = this.contact.email;
+    }
+    if (this.shipping?.county && !this.shippingAddress.county) {
+      this.shippingAddress.county = this.shipping.county;
+    }
+    if (this.shipping?.town && !this.shippingAddress.town) {
+      this.shippingAddress.town = this.shipping.town;
+    }
+    if (this.shipping?.address && !this.shippingAddress.address) {
+      this.shippingAddress.address = this.shipping.address;
+    }
+  }
+
+  // Keep status synchronized with paymentStatus / fulfillmentStatus / orderStatus
+  if (this.orderStatus === 'cancelled') {
+    this.status = 'cancelled';
+  } else if (this.fulfillmentStatus === 'delivered') {
+    this.status = 'fulfilled';
+  } else if (this.paymentStatus === 'paid') {
+    this.status = 'paid';
+  } else if (this.paymentStatus === 'failed' || this.paymentStatus === 'expired') {
+    this.status = 'failed';
+  } else if (!this.status) {
+    this.status = 'pending_payment';
+  }
+
+  next();
 });
 
 // Generate Order Number & Tracking Number
 orderSchema.pre('save', function (next) {
   if (this.isNew) {
-    // 1. Generate Order Number (Compact e.g. RF-2841)
+    // 1. Generate Order Number (e.g. RF-2026-000123)
     if (!this.orderNumber) {
-      const random = Math.floor(1000 + Math.random() * 9000).toString();
-      this.orderNumber = `RF-${random}`;
+      const year = new Date().getFullYear();
+      const random = Math.floor(100000 + Math.random() * 900000).toString();
+      this.orderNumber = `RF-${year}-${random}`;
     }
 
     // 2. Generate Tracking Number (Simple 4-digit code e.g. 2345)
@@ -276,6 +446,10 @@ orderSchema.pre('save', function (next) {
     if (this.paymentMethod === 'paybill' && !this.paymentExpiresAt) {
       const hours = parseInt(process.env.PAYBILL_EXPIRY_HOURS, 10) || 24;
       this.paymentExpiresAt = new Date(Date.now() + hours * 60 * 60 * 1000);
+    }
+    if (/^mpesa(?:[-_ ]?stk|[-_ ]?express)?$/i.test(String(this.paymentMethod || '')) && !this.paymentExpiresAt) {
+      const minutes = parseInt(process.env.MPESA_PAYMENT_EXPIRY_MINUTES, 10) || 30;
+      this.paymentExpiresAt = new Date(Date.now() + minutes * 60 * 1000);
     }
 
     // Initial Log
@@ -306,9 +480,12 @@ orderSchema.statics.validateTransition = function (type, currentVal, newVal) {
 
   if (type === 'fulfillmentStatus') {
     const allowed = {
-      unfulfilled: ['packed', 'shipped', 'cancelled', 'returned'],
-      packed: ['shipped', 'cancelled', 'returned'],
-      shipped: ['delivered', 'returned'],
+      unfulfilled: ['received', 'roasting', 'packed', 'cancelled', 'returned'],
+      received: ['roasting', 'packed', 'cancelled', 'returned'],
+      roasting: ['packed', 'shipped', 'out_for_delivery', 'cancelled', 'returned'],
+      packed: ['shipped', 'out_for_delivery', 'delivered', 'cancelled', 'returned'],
+      shipped: ['out_for_delivery', 'delivered', 'returned'],
+      out_for_delivery: ['delivered', 'returned'],
       delivered: ['returned'],
       returned: []
     };

@@ -3,8 +3,9 @@ import React, { useContext, useState } from 'react';
 import { AppContext } from '../../context/AppContext';
 import { FaUser, FaEnvelope, FaPhone, FaCalendarAlt, FaEdit, FaMapMarkerAlt, FaLock, FaCheck } from 'react-icons/fa';
 
-const ProfileTab = ({ onNavigate }) => {
-  const { user, updateUserProfile, loading, showSuccess, showError } = useContext(AppContext);
+const ProfileTab = ({ user: propUser, onNavigate }) => {
+  const { user: contextUser, updateUserProfile, loading, showSuccess, showError } = useContext(AppContext);
+  const user = propUser || contextUser;
   const [isEditing, setIsEditing] = useState(false);
   const [formData, setFormData] = useState({
     firstName: user?.firstName || '',
@@ -12,18 +13,20 @@ const ProfileTab = ({ onNavigate }) => {
     phone: user?.phone || ''
   });
 
-  const fullName = user?.firstName ? `${user.firstName} ${user.lastName || ''}`.trim() : 'Seth Kipchumba';
-  const email = user?.email || 'seth.kipchumba@email.com';
+  const fullName = user?.firstName
+    ? `${user.firstName} ${user.lastName || ''}`.trim()
+    : (user?.name || user?.email?.split('@')[0] || 'Member');
+  const email = user?.email || '—';
   const phone = user?.phone || 'Not provided';
 
   const defaultAddr = user?.addresses?.find(a => a.isDefault) || user?.addresses?.[0] || user?.shippingInfo;
-  const deliveryArea = defaultAddr
-    ? `${defaultAddr.town || defaultAddr.city || 'Nairobi'}, ${defaultAddr.country || 'Kenya'}`
-    : 'Nairobi, Kenya';
+  const deliveryArea = defaultAddr && (defaultAddr.town || defaultAddr.city || defaultAddr.county)
+    ? `${defaultAddr.town || defaultAddr.city || defaultAddr.county}, ${defaultAddr.country || 'Kenya'}`
+    : 'Not set';
 
   const memberSince = user?.createdAt
     ? new Date(user.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
-    : '14 August 1992';
+    : '—';
 
   const handleSubmit = async (e) => {
     e.preventDefault();

@@ -18,19 +18,19 @@
 }
 
 [data-theme='dark'] {
-  --auth-page-bg: #201104;
-  --auth-card-bg: #2c180b;
-  --auth-card-border: rgba(212, 175, 55, 0.22);
-  --auth-card-shadow: 0 35px 80px rgba(0, 0, 0, 0.8), 0 0 35px rgba(212, 175, 55, 0.08);
-  --auth-text-main: #FAF6F0;
-  --auth-text-sub: #B5A496;
-  --auth-label-color: #D4AF37;
-  --auth-input-bg: #221813;
-  --auth-input-border: rgba(212, 175, 55, 0.25);
-  --auth-input-text: #FAF6F0;
-  --auth-input-placeholder: #7A6C60;
-  --auth-gold: #D4AF37;
-  --auth-gold-hover: #B5952F;
+  --auth-page-bg: #15161D;
+  --auth-card-bg: #1E202A;
+  --auth-card-border: rgba(255, 255, 255, 0.12);
+  --auth-card-shadow: 0 35px 80px rgba(0, 0, 0, 0.85);
+  --auth-text-main: #FFFFFF;
+  --auth-text-sub: #A1A1AA;
+  --auth-label-color: #E5B869;
+  --auth-input-bg: #1A1C24;
+  --auth-input-border: rgba(255, 255, 255, 0.12);
+  --auth-input-text: #FFFFFF;
+  --auth-input-placeholder: #71717A;
+  --auth-gold: #D4A359;
+  --auth-gold-hover: #E5B869;
 }
 
 .auth-page-wrapper {

@@ -55,6 +55,8 @@ import {
   getPaymentTransactions,
   manualPaymentOverride,
   confirmPayment,
+  rejectPaymentReport,
+  getPaybillLedger,
   downloadAdminOrderReceipt,
   refundOrder,
   getReconciliationReport,
@@ -73,6 +75,7 @@ import {
 
 import { getStatementReport } from '../controllers/statementController.js';
 import { unlockUserAccount } from '../controllers/authController.js';
+import { getAdminFunnel } from '../controllers/funnelController.js';
 
 const router = express.Router();
 
@@ -94,7 +97,9 @@ router.get('/orders/status', adminAuth(['orders:view']), checkNewOrders);
 router.get('/orders', adminAuth(['orders:view']), getOrders);
 router.get('/orders/:id', adminAuth(['orders:view']), getOrderDetail);
 router.put('/orders/:id/status', adminAuth(['orders:update_status']), updateOrderStatus);
-router.post('/orders/:id/confirm-payment', adminAuth(['orders:manage']), confirmPayment);
+router.post('/orders/:id/confirm-payment', adminAuth(['payments:verify']), confirmPayment);
+router.post('/orders/:id/reject-payment', adminAuth(['payments:verify']), rejectPaymentReport);
+router.get('/paybill', adminAuth(['orders:manage']), getPaybillLedger);
 router.get('/orders/:id/receipt', adminAuth(['orders:view']), downloadAdminOrderReceipt);
 router.post('/orders/:id/manual-override', adminAuth(['orders:manage']), manualPaymentOverride);
 router.post('/orders/:id/refund', adminAuth(['orders:manage']), refundOrder);
@@ -162,6 +167,7 @@ router.post('/upload/image', adminAuth(['settings:manage', 'marketing:manage', '
 
 // ==================== ANALYTICS & AUDIT TRAIL ====================
 router.get('/analytics/sales', adminAuth(['analytics:view']), getSalesAnalytics);
+router.get('/funnel', adminAuth(['analytics:view']), getAdminFunnel);
 router.get('/logs', adminAuth(['logs:view']), getActivityLogs);
 router.get('/payments', adminAuth(['logs:view']), getPaymentTransactions);
 router.get('/system-health', adminAuth(['logs:view']), getSystemHealth);

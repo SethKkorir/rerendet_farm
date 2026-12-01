@@ -1,4 +1,4 @@
-// utils/receiptGenerator.js — Unified Luxury Editorial Receipt Generator
+// utils/receiptGenerator.js — Official Rerendet Coffee Payment Receipt PDF Generator (No KRA, No Excess Green)
 import PDFDocument from 'pdfkit';
 import fs from 'fs';
 import path from 'path';
@@ -10,37 +10,89 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 /**
- * Format a Date object to "Day Month Year" (e.g. "10 November 2026")
+ * Format a Date to "23 Nov 2026, 9:55 AM"
  */
-const formatDate = (dateInput) => {
+const formatDateTime = (dateInput) => {
   try {
     const d = new Date(dateInput);
     if (isNaN(d.getTime())) return '—';
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const day = d.getDate();
-    const months = [
-      'January', 'February', 'March', 'April', 'May', 'June',
-      'July', 'August', 'September', 'October', 'November', 'December'
-    ];
-    return `${day} ${months[d.getMonth()]} ${d.getFullYear()}`;
+    const month = months[d.getMonth()];
+    const year = d.getFullYear();
+    let hours = d.getHours();
+    const minutes = String(d.getMinutes()).padStart(2, '0');
+    const ampm = hours >= 12 ? 'PM' : 'AM';
+    hours = hours % 12 || 12;
+    return `${day} ${month} ${year}, ${hours}:${minutes} ${ampm}`;
   } catch {
     return '—';
   }
 };
 
 /**
- * Generate unique receipt number: REC-YYYYMMDD-XXXX
+ * Format currency to standard KES format: "2,500.00"
  */
-export const generateReceiptNumber = () => {
-  const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
-  return `REC-${yyyy}${mm}${dd}-${rand}`;
+const formatKES = (num) => {
+  const n = Number(num) || 0;
+  return n.toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
 /**
- * Generate Digital Payment Receipt PDF (Exact 1-Page Balanced Editorial Layout)
+ * Standard clean receipt number: REC-YYYY-XXXXXX (NEVER an M-Pesa code)
+ */
+export const generateReceiptNumber = (orderNumber = '') => {
+  const trimmed = String(orderNumber || '').trim().replace(/^#/, '');
+  if (/^(RF|ORD)-/i.test(trimmed)) {
+    return trimmed.replace(/^(RF|ORD)-/i, 'REC-').toUpperCase();
+  }
+  const digits = trimmed.replace(/[^0-9-]/g, '').replace(/^-+|-+$/g, '');
+  if (digits && digits.replace(/[^0-9]/g, '').length >= 4) {
+    return `REC-${digits}`;
+  }
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const rand = Math.floor(100000 + Math.random() * 900000);
+  return `REC-${yyyy}-${rand}`;
+};
+
+/**
+ * Resolves a guaranteed REC-... official receipt number and separate M-Pesa/gateway transaction reference.
+ * Ensures an M-Pesa confirmation code is NEVER treated or displayed as the Receipt No.
+ */
+export const resolveReceiptIdentifiers = (order = {}) => {
+  const rawReceipt = String(order?.receipt?.receiptNumber || '').trim().replace(/^#/, '');
+  const isOfficialRec = /^REC-/i.test(rawReceipt);
+
+  const cleanReceiptNo = isOfficialRec
+    ? rawReceipt.toUpperCase()
+    : generateReceiptNumber(order?.orderNumber);
+
+  const candidateRefs = [
+    order?.paymentConfirmation?.mpesaCode,
+    Array.isArray(order?.paymentConfirmations) && order.paymentConfirmations.length > 0
+      ? order.paymentConfirmations[order.paymentConfirmations.length - 1]?.mpesaCode
+      : null,
+    order?.transactionId && !/^#?REC-/i.test(String(order.transactionId)) ? order.transactionId : null,
+    !isOfficialRec && rawReceipt ? rawReceipt : null,
+    order?.paymentReporting?.mpesaCode
+  ];
+
+  let transactionRef = null;
+  for (const cand of candidateRefs) {
+    const val = String(cand || '').trim();
+    if (val && !/^#?REC-/i.test(val) && !/^COD-/i.test(val)) {
+      transactionRef = val;
+      break;
+    }
+  }
+
+  return { cleanReceiptNo, transactionRef };
+};
+
+/**
+ * Generate Official Digital Payment Receipt PDF
+ * Strictly NO KRA PIN, NO VAT unless admin enabled order.tax > 0, and clean neutral palette with brand logo.
  * @param {Object} order - Populated Mongoose order document
  * @param {Object|null} res - Express response object (optional, if streaming download)
  * @returns {Promise<Buffer>} - Resolves to PDF Buffer if res is null
@@ -50,28 +102,34 @@ export const generateReceiptPDF = async (order, res = null) => {
     try {
       const W = 595.28; // A4 Width (points)
       const H = 841.89; // A4 Height (points)
-      const M = 46;     // Margin (points)
+      const M = 44;     // Left/Right Margin (points)
+      const contentW = W - (M * 2);
 
-      // Dynamic store / admin info
-      const adminEmail = process.env.SUPER_ADMIN_EMAIL || 'rerendet@gmail.com';
-      const adminPhone = process.env.WHATSAPP_NUMBER ? `+${process.env.WHATSAPP_NUMBER}` : '+254 705 684 894';
-      let storeAddress = 'Bomet Highlands, Great Rift Valley, Kenya';
-      let storeName = 'RERENDET COFFEE ROASTERS';
+      // Dynamic store info (Strictly NO KRA PIN)
+      let storeName = 'Rerendet Coffee';
+      let storeAddress = 'Bomet, Kenya';
+      let storeEmail = process.env.SUPPORT_EMAIL || process.env.EMAIL_USER || 'info@rerendetcoffee.com';
+      let storePhone = process.env.WHATSAPP_NUMBER ? `+${process.env.WHATSAPP_NUMBER}` : '+254 705 684 894';
 
-      // Safe DB check
       if (mongoose.connection && mongoose.connection.readyState === 1) {
         try {
           const settings = await Settings.getSettings();
           if (settings?.store) {
-            if (settings.store.name) storeName = settings.store.name.toUpperCase();
+            if (settings.store.name) storeName = settings.store.name;
             if (settings.store.address) storeAddress = settings.store.address;
+            if (settings.store.email) storeEmail = settings.store.email;
+            if (settings.store.phone) storePhone = settings.store.phone;
+          }
+          if (settings?.support) {
+            if (!settings?.store?.email && settings.support.email) storeEmail = settings.support.email;
+            if (!settings?.store?.phone && settings.support.phone) storePhone = settings.support.phone;
           }
         } catch (err) {
           console.warn('Warning: Could not fetch store settings for receipt:', err.message);
         }
       }
 
-      // Resolve logo
+      // Resolve brand logo
       let resolvedLogoPath = null;
       try {
         const possiblePaths = [
@@ -88,7 +146,6 @@ export const generateReceiptPDF = async (order, res = null) => {
         console.warn('Warning: Could not resolve logo for receipt:', err.message);
       }
 
-      // Single-page document: margin 0 to prevent accidental automatic page breaks
       const doc = new PDFDocument({
         size: 'A4',
         margin: 0,
@@ -97,272 +154,230 @@ export const generateReceiptPDF = async (order, res = null) => {
       });
 
       const buffers = [];
-      const receiptNumber = order.receipt?.receiptNumber || generateReceiptNumber();
-      const isPaid = order.paymentStatus === 'paid' || !!order.receipt?.receiptNumber;
-      const invoiceDate = formatDate(order.receipt?.issueDate || order.createdAt || new Date());
 
+      // Clean Receipt No (strictly REC-...) & separate Transaction Ref
+      const { cleanReceiptNo, transactionRef } = resolveReceiptIdentifiers(order);
+
+      const isPaid =
+        order.paymentStatus === 'paid' ||
+        order.status === 'paid' ||
+        (order.totalPaid > 0 && order.totalPaid >= (order.total || 1));
+      const receiptDate = formatDateTime(order.receipt?.issueDate || order.createdAt || new Date());
+
+      // Pre-compute items and totals upfront before streaming
+      const items = order.items && order.items.length > 0 ? order.items : [];
+      let calculatedSubtotal = 0;
+      items.forEach((item) => {
+        const itemQty = Number(item.quantity) || 1;
+        const itemPrice = Number(item.price ?? item.unitPrice ?? 0);
+        calculatedSubtotal += itemQty * itemPrice;
+      });
+
+      const subtotal = Number(order.subtotal || order.itemsTotal || calculatedSubtotal);
+      const shippingCost = Number(order.shippingCost ?? order.deliveryFee ?? 0);
+      const discount = Number(order.discountAmount ?? order.discount ?? 0);
+      const grandTotal = Number(order.totalAmount ?? order.total ?? (calculatedSubtotal + shippingCost - discount));
+      const orderTax = Number(order.tax || 0);
+
+      // Stream setup
       if (res) {
         res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `attachment; filename="Rerendet-Receipt-${receiptNumber}.pdf"`);
+        res.setHeader('Content-Disposition', `attachment; filename="Receipt-${order.orderNumber}.pdf"`);
         doc.pipe(res);
+        doc.on('end', () => resolve());
       } else {
         doc.on('data', chunk => buffers.push(chunk));
         doc.on('end', () => resolve(Buffer.concat(buffers)));
       }
 
-      // ── 1. Page Background (Warm Luxury Ivory Paper) ──
-      doc.rect(0, 0, W, H).fill('#FBF9F5');
+      // Colors (Neutral Warm Paper & Crisp Ink — zero heavy green)
+      const INK = '#18181B';
+      const MUTED = '#6B6B70';
+      const LINE = '#E5E5E1';
+      const TINT = '#F7F7F5';
+      const HEADER_BG = '#FAFAF8';
 
-      // ── 2. Subtle Upper Decorative Curve Lines ──
-      doc.save();
-      doc.path('M 320,0 C 410,75 490,65 595,155')
-         .strokeColor('#D4AF37').lineWidth(1).dash(4, { space: 6 }).strokeOpacity(0.35).stroke();
-      doc.path('M 380,0 C 460,110 525,85 595,195')
-         .strokeColor('#171311').lineWidth(0.8).undash().strokeOpacity(0.18).stroke();
-      doc.circle(560, 48, 115).strokeColor('#E2DDD5').lineWidth(0.8).strokeOpacity(0.25).stroke();
-      doc.restore();
+      // Page background
+      doc.rect(0, 0, W, H).fill('#FFFFFF');
 
-      // ── 3. Centered Brand Logo & Header ──
-      const logoW = 68;
-      const logoX = (W - logoW) / 2;
-      const logoY = 40;
+      // ── 1. HEADER BAND ──
+      const headerH = 92;
+      doc.rect(0, 0, W, headerH).fill(HEADER_BG);
+      doc.moveTo(0, headerH).lineTo(W, headerH).strokeColor(LINE).lineWidth(1).stroke();
 
+      let curY = 24;
       if (resolvedLogoPath) {
         try {
-          doc.image(resolvedLogoPath, logoX, logoY, { width: logoW });
-        } catch {
-          doc.font('Helvetica-Bold').fontSize(24).fillColor('#8A6B2D').text('RERENDET', 0, logoY + 12, { align: 'center', width: W });
-        }
-      } else {
-        doc.font('Helvetica-Bold').fontSize(24).fillColor('#8A6B2D').text('RERENDET', 0, logoY + 12, { align: 'center', width: W });
+          doc.image(resolvedLogoPath, M, curY - 4, { height: 50 });
+        } catch (_) {}
       }
 
-      const headerTitleY = logoY + 70;
-      doc.font('Helvetica-Bold').fontSize(12.5).fillColor('#171311')
-         .text(storeName, 0, headerTitleY, { align: 'center', width: W, characterSpacing: 2 });
+      const brandTextX = resolvedLogoPath ? M + 62 : M;
+      doc.font('Times-Bold').fontSize(18).fillColor(INK)
+         .text(storeName, brandTextX, curY);
 
-      doc.font('Helvetica').fontSize(8.5).fillColor('#7A6E65')
-         .text('Great Rift Valley Highlands · Bomet, Kenya', 0, headerTitleY + 16, { align: 'center', width: W, characterSpacing: 0.6 });
+      doc.font('Helvetica').fontSize(9).fillColor(MUTED)
+         .text(storeAddress, brandTextX, curY + 23)
+         .text(`${storeEmail} · ${storePhone}`, brandTextX, curY + 36);
 
-      // Subtle divider below centered header
-      const headerDivY = headerTitleY + 34;
-      doc.moveTo(M + 40, headerDivY).lineTo(W - M - 40, headerDivY).strokeColor('#E8E3D9').lineWidth(0.8).stroke();
+      // Subtle Status Pill (White pill, hairline border, small status dot, dark ink text)
+      const statusText = isPaid ? 'Paid' : 'Pending';
+      const dotColor = isPaid ? '#228B54' : '#D97706';
+      const pillW = isPaid ? 64 : 78;
+      const pillX = W - M - pillW;
+      const pillY = curY + 4;
 
-      // ── 4. Main Body Grid ──
-      const bodyTopY = headerDivY + 28;
+      doc.roundedRect(pillX, pillY, pillW, 24, 12).fillAndStroke('#FFFFFF', LINE);
+      doc.circle(pillX + 14, pillY + 12, 3.5).fill(dotColor);
+      doc.font('Helvetica-Bold').fontSize(9.5).fillColor(INK)
+         .text(statusText, pillX + 23, pillY + 7.5);
 
-      // ── 4A. Left Column: Vertical Title + Customer Box + Payment Details ──
-      const leftColX = M;
-      const leftColW = 160;
+      curY = headerH + 26;
 
-      // Vertical Title: Receipt. / Invoice.
-      const titleText = isPaid ? 'Receipt.' : 'Invoice.';
-      doc.save();
-      doc.rotate(-90, { origin: [leftColX + 8, bodyTopY + 130] });
-      doc.font('Helvetica-Bold').fontSize(44).fillColor('#171311')
-         .text(titleText, leftColX + 8, bodyTopY + 130, { characterSpacing: -1.2 });
-      doc.restore();
+      // ── 2. HERO AMOUNT ──
+      doc.font('Helvetica').fontSize(9.5).fillColor(MUTED)
+         .text(isPaid ? 'Total paid' : 'Total amount', M, curY);
+      curY += 15;
 
-      // Vertical Accent Line with Terminal Dot
-      doc.moveTo(leftColX + 68, bodyTopY + 6).lineTo(leftColX + 68, bodyTopY + 140).strokeColor('#171311').lineWidth(1.5).stroke();
-      doc.circle(leftColX + 68, bodyTopY + 144, 4).fillColor('#171311').fill();
+      doc.font('Times-Bold').fontSize(30).fillColor(INK)
+         .text(`KES ${formatKES(grandTotal)}`, M, curY);
+      curY += 36;
 
-      // Customer Info Box ("Invoice To :")
-      const clientBoxY = bodyTopY + 168;
-      const addr = order.shippingAddress || {};
-      const clientName = `${addr.firstName || ''} ${addr.lastName || ''}`.trim()
-        || (order.user?.name ? order.user.name : (order.user?.firstName ? `${order.user.firstName} ${order.user.lastName || ''}`.trim() : 'Valued Customer'));
-      const clientPhone = addr.phone || order.user?.phone || '—';
-      const clientEmail = addr.email || order.user?.email || '—';
-      const clientLocation = [addr.town || addr.city, addr.county, addr.country || 'Kenya'].filter(Boolean).join(', ');
-
-      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#8A7C70')
-         .text('INVOICE TO :', leftColX, clientBoxY, { characterSpacing: 1 });
-
-      doc.font('Helvetica-Bold').fontSize(12).fillColor('#171311')
-         .text(clientName, leftColX, clientBoxY + 16, { width: leftColW + 10 });
-
-      let cInfoY = clientBoxY + 34;
-      if (clientPhone && clientPhone !== '—') {
-        doc.font('Helvetica').fontSize(9).fillColor('#55493F').text(clientPhone, leftColX, cInfoY, { width: leftColW });
-        cInfoY += 14;
-      }
-      if (clientEmail && clientEmail !== '—') {
-        doc.font('Helvetica').fontSize(8.5).fillColor('#55493F').text(clientEmail, leftColX, cInfoY, { width: leftColW });
-        cInfoY += 14;
-      }
-      doc.font('Helvetica').fontSize(8.5).fillColor('#55493F').text(clientLocation, leftColX, cInfoY, { width: leftColW });
-      cInfoY += 22;
-
-      // Left Column: Payment Method & Channel Capsule (Filling vertical space cleanly)
-      const payMethodStr = order.paymentMethod === 'cod'
+      const payMethodLabel = order.paymentMethod === 'cod'
         ? 'Cash on Delivery'
-        : (order.paymentMethod === 'card' ? 'Credit / Debit Card' : 'M-Pesa Paybill (DTB Kenya)');
+        : (order.paymentMethod === 'paybill' ? 'M-Pesa Paybill' : (order.paymentMethod === 'card' ? 'Card' : 'M-Pesa'));
 
-      doc.roundedRect(leftColX, cInfoY, leftColW, 58, 6)
-         .fillAndStroke('#F4F1EA', '#E5DFC4');
+      doc.font('Helvetica').fontSize(9.5).fillColor(MUTED)
+         .text(`via ${payMethodLabel} on ${receiptDate}`, M, curY);
+      curY += 24;
 
-      doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#8A7C70')
-         .text('PAYMENT METHOD', leftColX + 10, cInfoY + 8, { characterSpacing: 0.8 });
-      doc.font('Helvetica-Bold').fontSize(9).fillColor('#171311')
-         .text(payMethodStr, leftColX + 10, cInfoY + 20, { width: leftColW - 20 });
-
-      doc.font('Helvetica-Bold').fontSize(8).fillColor(isPaid ? '#059669' : '#D97706')
-         .text(isPaid ? '✓ PAID IN FULL (Verified)' : '⏳ Awaiting Payment', leftColX + 10, cInfoY + 38);
-
-      // Three Decorative Dots on Left Column
-      const dotsY = cInfoY + 74;
-      doc.circle(leftColX + 6, dotsY, 2.5).fillColor('#171311').fill();
-      doc.circle(leftColX + 16, dotsY, 2.5).fillColor('#171311').fill();
-      doc.circle(leftColX + 26, dotsY, 2.5).fillColor('#171311').fill();
-
-      // ── 4B. Right Column: Metadata Capsule & Editorial Table ──
-      const rightColX = 224;
-      const rightColW = W - M - rightColX; // ~325pt
-      const metaRightEdge = W - M;
-
-      // Metadata items
-      let metaY = bodyTopY + 4;
-
-      if (isPaid && receiptNumber) {
-        doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#64748B')
-           .text('Receipt No :', rightColX, metaY, { width: rightColW - 130, align: 'right' });
-        doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#059669')
-           .text(receiptNumber, metaRightEdge - 120, metaY, { width: 120, align: 'right' });
-        metaY += 16;
+      // ── 3. METADATA CARD ──
+      const metaCells = [
+        { label: 'Receipt no.', value: cleanReceiptNo },
+        { label: 'Order no.', value: String(order.orderNumber || '—') }
+      ];
+      if (transactionRef) {
+        metaCells.push({ label: 'M-Pesa transaction ref.', value: transactionRef });
       }
-
-      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#64748B')
-         .text(isPaid ? 'Order No :' : 'Invoice No :', rightColX, metaY, { width: rightColW - 130, align: 'right' });
-      doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#171311')
-         .text(`#${order.orderNumber}`, metaRightEdge - 120, metaY, { width: 120, align: 'right' });
-      metaY += 16;
-
       if (order.trackingNumber) {
-        doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#64748B')
-           .text('Tracking ID :', rightColX, metaY, { width: rightColW - 130, align: 'right' });
-        doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#1E3D2F')
-           .text(order.trackingNumber, metaRightEdge - 120, metaY, { width: 120, align: 'right' });
-        metaY += 16;
+        metaCells.push({ label: 'Tracking code', value: String(order.trackingNumber) });
       }
 
-      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#64748B')
-         .text(isPaid ? 'Receipt Date :' : 'Invoice Date :', rightColX, metaY, { width: rightColW - 130, align: 'right' });
-      doc.font('Helvetica').fontSize(9).fillColor('#334155')
-         .text(invoiceDate, metaRightEdge - 120, metaY, { width: 120, align: 'right' });
-      metaY += 16;
+      const metaBoxH = 48;
+      doc.roundedRect(M, curY, contentW, metaBoxH, 6).fillAndStroke(TINT, LINE);
 
-      const statusLabel = isPaid ? 'PAID IN FULL (Verified)' : (order.paymentStatus === 'payment_reported' ? 'Payment Reported (Reviewing)' : 'Awaiting Payment');
-      const statusColor = isPaid ? '#059669' : '#D97706';
-
-      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#64748B')
-         .text('Status :', rightColX, metaY, { width: rightColW - 160, align: 'right' });
-      doc.font('Helvetica-Bold').fontSize(9).fillColor(statusColor)
-         .text(statusLabel, metaRightEdge - 155, metaY, { width: 155, align: 'right' });
-      metaY += 22;
-
-      // Three Decorative Dots on Right Column
-      doc.circle(metaRightEdge - 24, metaY, 2.5).fillColor('#171311').fill();
-      doc.circle(metaRightEdge - 14, metaY, 2.5).fillColor('#171311').fill();
-      doc.circle(metaRightEdge - 4, metaY, 2.5).fillColor('#171311').fill();
-      metaY += 24;
-
-      // ── Editorial Table (More spacious and beautifully proportioned) ──
-      const tableTopY = metaY;
-
-      // Table Header
-      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#171311');
-      doc.text('No', rightColX, tableTopY);
-      doc.text('Item Description', rightColX + 26, tableTopY);
-      doc.text('Amount', rightColX + 200, tableTopY, { width: rightColW - 200, align: 'right' });
-
-      // Table Header Divider
-      const tableLineY = tableTopY + 14;
-      doc.moveTo(rightColX, tableLineY).lineTo(metaRightEdge, tableLineY).strokeColor('#E2DDD5').lineWidth(1.2).stroke();
-
-      let rowY = tableLineY + 14;
-      const items = order.items && order.items.length > 0 ? order.items : [];
-
-      items.forEach((item, idx) => {
-        const itemQty = Number(item.quantity) || 1;
-        const itemPrice = Number(item.price) || 0;
-        const lineTotal = itemQty * itemPrice;
-        const itemName = item.name || item.product?.name || 'Highland Arabica Coffee';
-        const itemMeta = [item.size || 'Standard 250g', `Qty: ${itemQty}`].filter(Boolean).join(' · ');
-
-        doc.font('Helvetica').fontSize(9.5).fillColor('#64748B')
-           .text(`${idx + 1}.`, rightColX, rowY);
-
-        doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#171311')
-           .text(itemName, rightColX + 26, rowY, { width: 195, ellipsis: true });
-
-        doc.font('Helvetica').fontSize(8).fillColor('#8A7C70')
-           .text(itemMeta, rightColX + 26, rowY + 13, { width: 195, ellipsis: true });
-
-        doc.font('Helvetica-Bold').fontSize(10).fillColor('#171311')
-           .text(`KES ${lineTotal.toLocaleString()}`, rightColX + 200, rowY + 2, { width: rightColW - 200, align: 'right' });
-
-        rowY += 34;
-        doc.moveTo(rightColX, rowY - 6).lineTo(metaRightEdge, rowY - 6).strokeColor('#EFEBE3').lineWidth(0.6).stroke();
+      const cellW = (contentW - 28) / metaCells.length;
+      metaCells.forEach((cell, idx) => {
+        const cx = M + 14 + idx * cellW;
+        doc.font('Helvetica').fontSize(8).fillColor(MUTED)
+           .text(cell.label, cx, curY + 11, { width: cellW - 8, ellipsis: true });
+        doc.font('Helvetica-Bold').fontSize(9.5).fillColor(INK)
+           .text(cell.value, cx, curY + 24, { width: cellW - 8, ellipsis: true });
       });
 
-      // Shipping line if applicable
-      const shippingCost = Number(order.shippingCost ?? order.deliveryFee) || 0;
-      if (shippingCost > 0) {
-        doc.font('Helvetica').fontSize(9.5).fillColor('#64748B')
-           .text(`${items.length + 1}.`, rightColX, rowY);
-        doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#171311')
-           .text('Highland Express Delivery', rightColX + 26, rowY);
-        doc.font('Helvetica').fontSize(8).fillColor('#8A7C70')
-           .text(`Courier Dispatch to ${addr.town || addr.city || 'Destination'}`, rightColX + 26, rowY + 13);
-        doc.font('Helvetica-Bold').fontSize(10).fillColor('#171311')
-           .text(`KES ${shippingCost.toLocaleString()}`, rightColX + 200, rowY + 2, { width: rightColW - 200, align: 'right' });
-        rowY += 34;
-        doc.moveTo(rightColX, rowY - 6).lineTo(metaRightEdge, rowY - 6).strokeColor('#EFEBE3').lineWidth(0.6).stroke();
-      }
+      curY += metaBoxH + 20;
 
-      // Discount line if applicable
-      const discount = Number(order.discountAmount || order.discount) || 0;
+      // ── 4. CUSTOMER & DELIVERY ADDRESS ──
+      const addr = order.shippingAddress || {};
+      const customerFullName =
+        order.contact?.name ||
+        `${addr.firstName || ''} ${addr.lastName || ''}`.trim() ||
+        order.user?.name ||
+        'Customer';
+      const customerEmail = order.contact?.email || addr.email || order.user?.email || '—';
+      const customerPhone = order.contact?.phone || addr.phone || order.user?.phone || '—';
+
+      const shippingTown = addr.town || addr.city || 'Bomet';
+      const rawCounty = addr.county || 'Bomet';
+      const shippingCounty = /county$/i.test(rawCounty.trim()) ? rawCounty.trim() : `${rawCounty.trim()} County`;
+      const shippingStreet = (addr.address || '').trim();
+      const deliveryLine1 = [shippingStreet, shippingTown].filter(Boolean).join(', ');
+      const deliveryLine2 = `${shippingCounty}, Kenya`;
+
+      const colHalfW = (contentW - 24) / 2;
+      const rightPartyX = M + colHalfW + 24;
+
+      doc.font('Helvetica').fontSize(8.5).fillColor(MUTED).text('Customer', M, curY);
+      doc.font('Helvetica-Bold').fontSize(10).fillColor(INK).text(customerFullName, M, curY + 14, { width: colHalfW });
+      doc.font('Helvetica').fontSize(9.5).fillColor(INK)
+         .text(customerEmail, M, curY + 28, { width: colHalfW })
+         .text(customerPhone, M, curY + 42, { width: colHalfW });
+
+      doc.font('Helvetica').fontSize(8.5).fillColor(MUTED).text('Delivery address', rightPartyX, curY);
+      doc.font('Helvetica').fontSize(9.5).fillColor(INK)
+         .text(deliveryLine1, rightPartyX, curY + 14, { width: colHalfW })
+         .text(deliveryLine2, rightPartyX, curY + 28, { width: colHalfW });
+
+      curY += 68;
+
+      // ── 5. LINE ITEMS (Clean 2x2 Editorial Rows) ──
+      doc.moveTo(M, curY).lineTo(W - M, curY).strokeColor(LINE).lineWidth(1).stroke();
+
+      items.forEach((item) => {
+        const itemQty = Number(item.quantity) || 1;
+        const itemPrice = Number(item.price ?? item.unitPrice ?? 0);
+        const lineTotal = itemQty * itemPrice;
+
+        const itemName = item.name || item.product?.name || 'Rerendet AA Arabica Reserve';
+        const itemVariant = [item.size || '250g', item.grind ? item.grind : 'Whole beans'].filter(Boolean).join(' · ');
+
+        const rowH = 44;
+        doc.font('Helvetica-Bold').fontSize(10).fillColor(INK)
+           .text(itemName, M, curY + 9, { width: contentW - 130, ellipsis: true });
+        doc.font('Helvetica').fontSize(8.5).fillColor(MUTED)
+           .text(itemVariant, M, curY + 23, { width: contentW - 130, ellipsis: true });
+
+        doc.font('Helvetica-Bold').fontSize(10).fillColor(INK)
+           .text(`KES ${formatKES(lineTotal)}`, M + contentW - 120, curY + 9, { width: 120, align: 'right' });
+        doc.font('Helvetica').fontSize(8.5).fillColor(MUTED)
+           .text(`KES ${formatKES(itemPrice)} each · Qty ${itemQty}`, M + contentW - 160, curY + 23, { width: 160, align: 'right' });
+
+        curY += rowH;
+        doc.moveTo(M, curY).lineTo(W - M, curY).strokeColor(LINE).lineWidth(1).stroke();
+      });
+
+      curY += 12;
+
+      // ── 6. TOTALS BREAKDOWN (Strictly NO VAT unless order.tax > 0) ──
+      const drawTotalRow = (label, valueText) => {
+        doc.font('Helvetica').fontSize(9.5).fillColor(MUTED).text(label, M, curY);
+        doc.font('Helvetica').fontSize(9.5).fillColor(INK).text(valueText, M, curY, { width: contentW, align: 'right' });
+        curY += 18;
+      };
+
+      drawTotalRow('Subtotal', `KES ${formatKES(subtotal)}`);
+
       if (discount > 0) {
-        doc.font('Helvetica').fontSize(9.5).fillColor('#059669')
-           .text('—', rightColX, rowY);
-        doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#059669')
-           .text('Special Promotion Applied', rightColX + 26, rowY);
-        doc.font('Helvetica').fontSize(8).fillColor('#059669')
-           .text('Coupon / Seasonal Perk', rightColX + 26, rowY + 13);
-        doc.font('Helvetica-Bold').fontSize(10).fillColor('#059669')
-           .text(`− KES ${discount.toLocaleString()}`, rightColX + 200, rowY + 2, { width: rightColW - 200, align: 'right' });
-        rowY += 34;
-        doc.moveTo(rightColX, rowY - 6).lineTo(metaRightEdge, rowY - 6).strokeColor('#EFEBE3').lineWidth(0.6).stroke();
+        drawTotalRow('Discount', `- KES ${formatKES(discount)}`);
       }
 
-      // Total Row
-      rowY += 10;
-      doc.moveTo(rightColX, rowY).lineTo(metaRightEdge, rowY).strokeColor('#171311').lineWidth(1.5).stroke();
-      rowY += 12;
+      if (orderTax > 0) {
+        drawTotalRow('VAT', `KES ${formatKES(orderTax)}`);
+      }
 
-      const orderTotal = Number(order.totalAmount ?? order.total ?? order.finalTotal ?? 0);
-      doc.font('Helvetica-Bold').fontSize(12).fillColor('#171311')
-         .text('Total', rightColX + 26, rowY);
+      drawTotalRow('Delivery (Highland delivery)', shippingCost > 0 ? `KES ${formatKES(shippingCost)}` : 'Free');
 
-      doc.font('Helvetica-Bold').fontSize(14).fillColor('#171311')
-         .text(`KES ${orderTotal.toLocaleString()}`, rightColX + 140, rowY, { width: rightColW - 140, align: 'right' });
+      curY += 4;
+      doc.moveTo(M, curY).lineTo(W - M, curY).strokeColor(INK).lineWidth(1.5).stroke();
+      curY += 10;
 
-      // ── 5. Clean, Professional Footer (Single-Page Anchor) ──
-      const footerY = H - 90;
-      doc.moveTo(M, footerY).lineTo(W - M, footerY).strokeColor('#DDD7CB').lineWidth(0.8).stroke();
+      doc.font('Helvetica-Bold').fontSize(13).fillColor(INK)
+         .text(isPaid ? 'Total paid' : 'Total due', M, curY);
+      doc.font('Helvetica-Bold').fontSize(13).fillColor(INK)
+         .text(`KES ${formatKES(grandTotal)}`, M, curY, { width: contentW, align: 'right' });
 
-      // Return Policy Line
-      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#475569')
-         .text('Goods once sold are not returnable unless damaged upon delivery.', 0, footerY + 14, { align: 'center', width: W });
+      // ── 7. FOOTER BAND ──
+      const footerH = 86;
+      const footerY = H - footerH;
+      doc.rect(0, footerY, W, footerH).fill(TINT);
+      doc.moveTo(0, footerY).lineTo(W, footerY).strokeColor(LINE).lineWidth(1).stroke();
 
-      // Admin Email & Contact Line
-      doc.font('Helvetica').fontSize(8.5).fillColor('#0F172A')
-         .text(`Support Email: ${adminEmail}   •   Contact: ${adminPhone}`, 0, footerY + 28, { align: 'center', width: W });
-
-      // Roastery Estate Location Line
-      doc.font('Helvetica').fontSize(7.5).fillColor('#94A3B8')
-         .text(`${storeName} · ${storeAddress}`, 0, footerY + 42, { align: 'center', width: W, characterSpacing: 0.5 });
+      doc.font('Helvetica-Bold').fontSize(9.5).fillColor(INK)
+         .text('Questions about your order?', 0, footerY + 16, { align: 'center', width: W });
+      doc.font('Helvetica').fontSize(8.8).fillColor(MUTED)
+         .text(`${storeEmail} · ${storePhone}`, 0, footerY + 31, { align: 'center', width: W })
+         .text('Returns and refunds: rerendet.com/refund-policy', 0, footerY + 44, { align: 'center', width: W })
+         .text(`Thank you for shopping with ${storeName}.`, 0, footerY + 62, { align: 'center', width: W });
 
       doc.end();
     } catch (err) {

@@ -5,17 +5,21 @@
 
 /* ── Touch utilities ─────────────────────────────────────────────── */
 @media (max-width: 1024px) {
-
-    /* Minimum touch target 44×44px on all interactive elements */
-    .admin-layout button,
-    .admin-layout a,
+    /* Scope 44px touch targets to primary shell controls only (never blow up inline icon/clear buttons) */
     .nav-item,
     .logout-btn,
     .notification-btn,
     .admin-theme-toggle,
-    .menu-toggle {
+    .menu-toggle,
+    .bn-item {
         min-height: 44px;
         min-width: 44px;
+    }
+
+    .admin-main,
+    .admin-content {
+        min-width: 0;
+        max-width: 100%;
     }
 
     /* Remove hover transforms that feel wrong on touch */

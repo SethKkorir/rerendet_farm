@@ -6,8 +6,8 @@
 .contact-section {
   position: relative;
   padding: 5rem 1.5rem;
-  background: var(--bg-home, #201104);
-  color: var(--text-main, #fffaf5);
+  background: var(--bg-home, #15161D);
+  color: var(--text-main, #FFFFFF);
   overflow: hidden;
 }
 
@@ -243,8 +243,8 @@
 }
 
 .contact-form-box {
-  background: var(--bg-card, #2c180b);
-  border: 1px solid var(--border-main, rgba(216, 150, 78, 0.22));
+  background: var(--bg-card, #1E202A);
+  border: 1px solid var(--border-main, rgba(255, 255, 255, 0.12));
   border-radius: 18px;
   padding: 2.25rem;
   box-shadow: 0 20px 45px -10px rgba(0, 0, 0, 0.5);
@@ -284,10 +284,10 @@
 .contact-textarea {
   width: 100%;
   padding: 0.75rem 0.95rem;
-  background: var(--bg-input, #1a0d03);
-  border: 1px solid var(--border-main, rgba(216, 150, 78, 0.22));
+  background: var(--bg-input, #1A1C24);
+  border: 1px solid var(--border-main, rgba(255, 255, 255, 0.12));
   border-radius: 10px;
-  color: var(--text-main, #fffaf5);
+  color: var(--text-main, #FFFFFF);
   font-family: inherit;
   font-size: 0.88rem;
   transition: all 0.2s ease;
@@ -296,16 +296,16 @@
 
 .contact-input::placeholder,
 .contact-textarea::placeholder {
-  color: var(--text-subtle, #bfa58f);
+  color: var(--text-subtle, #71717A);
 }
 
 .contact-input:focus,
 .contact-select:focus,
 .contact-textarea:focus {
   outline: none;
-  border-color: var(--color-primary, #d8964e);
-  background: var(--bg-input-focus, #241305);
-  box-shadow: 0 0 0 3px rgba(216, 150, 78, 0.2);
+  border-color: var(--color-primary, #D4A359);
+  background: var(--bg-input-focus, #1E202A);
+  box-shadow: 0 0 0 3px rgba(212, 163, 89, 0.2);
 }
 
 .contact-input.has-error,
@@ -320,8 +320,8 @@
 }
 
 .contact-select option {
-  background: #1a0d03;
-  color: #fffaf5;
+  background: #1E202A;
+  color: #FFFFFF;
 }
 
 .contact-textarea {

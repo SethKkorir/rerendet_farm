@@ -10,6 +10,10 @@ import { sendOrderConfirmationEmailHelper } from '../utils/orderEmailSender.js';
 const connection = redisClient;
 
 export const startEmailWorker = () => {
+  if (!connection) {
+    console.log('⚠️ [Email Worker] Redis not configured (REDIS_URL missing) — BullMQ email worker skipped.');
+    return null;
+  }
   const worker = new Worker('emailQueue', async (job) => {
     console.log(`📥 [Email Worker] Processing Job ID ${job.id} | Type: "${job.name}" | To: ${job.data.to || job.data.email || job.data.orderNumber || 'n/a'}`);
 
@@ -36,8 +40,9 @@ export const startEmailWorker = () => {
         return;
       }
 
-      console.log(`📧 [Email Worker] Sending order confirmation for #${order.orderNumber} to ${order.shippingAddress?.email || order.user?.email || 'unknown'}`);
-      await sendOrderConfirmationEmailHelper(order);
+      const recipient = order.contact?.email || order.shippingAddress?.email || order.user?.email || 'unknown';
+      console.log(`📧 [Email Worker] Sending order confirmation for #${order.orderNumber} to ${recipient}`);
+      await sendOrderConfirmationEmailHelper(order, { direct: true });
       console.log(`✅ [Email Worker] Order confirmation sent for #${order.orderNumber}`);
       return;
     }

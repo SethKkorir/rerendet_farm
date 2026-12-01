@@ -101,8 +101,12 @@ const createSession = async (req, res, user, replacingJti = null) => {
   const guestCartToken = !isUserAdmin ? req.cookies?.guest_token : null;
 
   if (guestCartToken) {
-    await mergeGuestCartIntoUser(user._id, guestCartToken);
-    clearGuestCartCookie(res);
+    try {
+      await mergeGuestCartIntoUser(user._id, guestCartToken);
+      clearGuestCartCookie(res);
+    } catch (cartErr) {
+      console.warn('⚠️ Failed to merge guest cart during session creation:', cartErr.message);
+    }
   }
 
   const accessToken = generateAccessToken(
@@ -2220,12 +2224,14 @@ const logout = asyncHandler(async (req, res) => {
 // @access  Public (uses HttpOnly cookie)
 const refreshAccessToken = asyncHandler(async (req, res) => {
   const authScope = (req.headers['x-auth-scope'] || '').toLowerCase();
+  const isSilentCheck = req.headers['x-silent-check'] === 'true';
+
   let cookieToken = null;
   if (authScope === 'admin') {
-    cookieToken = req.cookies?.[ADMIN_REFRESH_COOKIE] || req.cookies?.refreshToken;
+    cookieToken = req.cookies?.[ADMIN_REFRESH_COOKIE] || null;
   } else {
-    // For storefront/general: check customer refresh cookie, fall back to admin refresh cookie
-    cookieToken = req.cookies?.[CUSTOMER_REFRESH_COOKIE] || req.cookies?.[ADMIN_REFRESH_COOKIE] || req.cookies?.refreshToken;
+    // Storefront / customer refresh must NEVER fall back to the admin refresh cookie
+    cookieToken = req.cookies?.[CUSTOMER_REFRESH_COOKIE] || null;
   }
 
   if (!cookieToken) {
@@ -2236,14 +2242,29 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
     });
   }
 
+  const sendExpiredResponse = (message, code = undefined) => {
+    if (isSilentCheck) {
+      return res.status(200).json({
+        success: false,
+        authenticated: false,
+        ...(code ? { code } : {}),
+        message
+      });
+    }
+    return res.status(401).json({
+      success: false,
+      ...(code ? { code } : {}),
+      message
+    });
+  };
+
   // Step 1: Verify JWT signature and extract payload
   let decoded;
   try {
     decoded = verifyRefreshToken(cookieToken);
   } catch (err) {
     clearAllAuthCookies(res);
-    res.status(401);
-    throw new Error('Refresh token invalid or expired — please log in again.');
+    return sendExpiredResponse('Refresh token invalid or expired — please log in again.');
   }
 
   const { userId, tokenVersion, jti } = decoded;
@@ -2252,26 +2273,19 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
   const user = await User.findById(userId).populate('cart.product');
   if (!user) {
     clearAllAuthCookies(res);
-    res.status(401);
-    throw new Error('Account not found.');
+    return sendExpiredResponse('Account not found.');
   }
 
   // Step 3: If decoded.tokenVersion does not strictly equal user.tokenVersion, return 401
   if (decoded.tokenVersion === undefined || user.tokenVersion === undefined || decoded.tokenVersion !== user.tokenVersion) {
     clearAllAuthCookies(res);
-    return res.status(401).json({
-      success: false,
-      message: 'Session invalidated. Please log in again.'
-    });
+    return sendExpiredResponse('Session invalidated. Please log in again.');
   }
 
   // Step 3.5: PasswordRecentlyChanged check
   if (user.passwordChangedAt !== null && decoded.iat !== undefined && decoded.iat * 1000 < user.passwordChangedAt.getTime()) {
     clearAllAuthCookies(res);
-    return res.status(401).json({
-      success: false,
-      message: 'Password recently changed. Please log in again.'
-    });
+    return sendExpiredResponse('Password recently changed. Please log in again.');
   }
 
   // Step 4: If user is suspended or inactive, return 403
@@ -2286,6 +2300,15 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
 
   // Step 5: Redis and DB Session check
   const isUserAdmin = user.role === 'admin' || user.role === 'super-admin' || user.role === 'super_admin' || user.role === 'owner' || user.role === 'fulfillment_staff';
+
+  // Strict scope isolation: never hydrate an admin account into the public customer storefront,
+  // and never hydrate a customer account into the admin console.
+  if (authScope !== 'admin' && isUserAdmin) {
+    return sendExpiredResponse('Admin sessions are isolated from the storefront.');
+  }
+  if (authScope === 'admin' && !isUserAdmin) {
+    return sendExpiredResponse('Admin privileges required.');
+  }
 
   let exists = null;
   let customerSession = null;
@@ -2335,11 +2358,7 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
   const lastActivityAt = activeSession?.lastActivityAt || activeSession?.createdAt || (decoded.iat ? decoded.iat * 1000 : null);
   if (!lastActivityAt || Date.now() - new Date(lastActivityAt).getTime() > SESSION_IDLE_TIMEOUT_MS) {
     clearAllAuthCookies(res);
-    return res.status(401).json({
-      success: false,
-      code: 'SESSION_IDLE_TIMEOUT',
-      message: 'Session expired due to inactivity. Please log in again.'
-    });
+    return sendExpiredResponse('Session expired due to inactivity. Please log in again.', 'SESSION_IDLE_TIMEOUT');
   }
 
   // Token Reuse Detection: If session was already marked revoked, check for concurrent rotation grace period
@@ -2356,11 +2375,10 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
       await User.findByIdAndUpdate(userId, { $inc: { tokenVersion: 1 } });
       clearRefreshTokenCookie(res);
       clearTokenCookie(res);
-      return res.status(401).json({
-        success: false,
-        code: 'TOKEN_REUSE_DETECTED',
-        message: 'Suspicious session reuse detected. For your security, all active sessions have been terminated. Please log in again.'
-      });
+      return sendExpiredResponse(
+        'Suspicious session reuse detected. For your security, all active sessions have been terminated. Please log in again.',
+        'TOKEN_REUSE_DETECTED'
+      );
     } else {
       console.log(`ℹ️ [Refresh Token Grace Period] Concurrent refresh within 30s grace window for user ${userId} (jti: ${jti})`);
     }
@@ -2370,10 +2388,7 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
   if (!exists) {
     clearRefreshTokenCookie(res);
     clearTokenCookie(res);
-    return res.status(401).json({
-      success: false,
-      message: 'Refresh token expired or invalid. Please log in again.'
-    });
+    return sendExpiredResponse('Refresh token expired or invalid. Please log in again.');
   }
 
   // Delete old jti in Redis to prevent reuse and maintain index set

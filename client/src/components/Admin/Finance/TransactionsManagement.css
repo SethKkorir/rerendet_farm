@@ -1084,3 +1084,397 @@
   background: var(--color-primary);
   color: #1a0f05;
 }
+
+/* ════════════════════════════════════════════════════════════════════
+   TRANSACTIONS LEDGER ENHANCEMENTS — DATE STRIP & PAGINATION & PILLS
+════════════════════════════════════════════════════════════════════ */
+
+.tx-date-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border-glass, rgba(255, 255, 255, 0.06));
+}
+
+.tx-date-inputs {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  background: var(--bg-surface, #1e202a);
+  border: 1px solid var(--border-glass, rgba(255, 255, 255, 0.08));
+  border-radius: var(--radius-sm, 6px);
+  padding: 0.35rem 0.65rem;
+  font-size: 0.75rem;
+  color: var(--text-main, #f1f5f9);
+}
+
+.tx-date-inputs input[type="date"] {
+  background: transparent;
+  border: none;
+  color: var(--text-main, #f1f5f9);
+  font-family: inherit;
+  font-size: 0.75rem;
+  outline: none;
+}
+
+.tx-date-icon {
+  color: var(--text-muted, #94a3b8);
+}
+
+.tx-preset-pills {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.tx-preset-pill {
+  background: var(--bg-surface, #1e202a);
+  border: 1px solid var(--border-glass, rgba(255, 255, 255, 0.08));
+  color: var(--text-muted, #94a3b8);
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.3rem 0.6rem;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.tx-preset-pill:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-main, #fff);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.tx-preset-pill.active {
+  background: #3b82f6;
+  color: #fff;
+  border-color: #3b82f6;
+}
+
+.tx-clear-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted, #94a3b8);
+  cursor: pointer;
+  padding: 2px 4px;
+  margin-left: 4px;
+}
+
+/* ── Table Cell Styles ── */
+.tx-id-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tx-id-text {
+  font-family: monospace;
+  font-size: 0.75rem;
+  color: var(--text-main, #f1f5f9);
+  font-weight: 600;
+}
+
+.tx-copy-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted, #94a3b8);
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  transition: all 0.15s ease;
+}
+
+.tx-copy-btn:hover {
+  color: #3b82f6;
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.tx-order-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(59, 130, 246, 0.12);
+  color: #60a5fa;
+  border: 1px solid rgba(59, 130, 246, 0.25);
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.tx-order-pill:hover {
+  background: rgba(59, 130, 246, 0.22);
+}
+
+.tx-unlinked-chip {
+  font-size: 0.7rem;
+  color: var(--text-muted, #64748b);
+  font-style: italic;
+}
+
+.tx-datetime-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tx-date-str {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-main, #f1f5f9);
+}
+
+.tx-time-str {
+  font-size: 0.7rem;
+  color: var(--text-muted, #94a3b8);
+}
+
+.tx-code-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tx-code-val {
+  font-family: monospace;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--color-primary, #d4af37);
+  letter-spacing: 0.5px;
+}
+
+.tx-idemp-sub {
+  font-size: 0.68rem;
+  color: var(--text-muted, #64748b);
+}
+
+.tx-phone-cell {
+  font-size: 0.75rem;
+  color: var(--text-main, #e2e8f0);
+}
+
+.tx-type-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.tx-type-pill.payment {
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+  border: 1px solid rgba(16, 185, 129, 0.25);
+}
+
+.tx-type-pill.refund {
+  background: rgba(168, 85, 247, 0.15);
+  color: #c084fc;
+  border: 1px solid rgba(168, 85, 247, 0.3);
+}
+
+.tx-row-refund {
+  background: rgba(168, 85, 247, 0.03);
+}
+
+.tx-amount-refund {
+  color: #c084fc !important;
+}
+
+/* Status Pill Variations */
+.tx-status-pill.status-matched {
+  background: rgba(16, 185, 129, 0.14);
+  color: #10b981;
+}
+
+.tx-status-pill.status-verified {
+  background: rgba(6, 182, 212, 0.14);
+  color: #06b6d4;
+}
+
+.tx-status-pill.status-pending {
+  background: rgba(245, 158, 11, 0.14);
+  color: #f59e0b;
+}
+
+.tx-status-pill.status-failed {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+}
+
+.tx-status-pill.status-unmatched {
+  background: rgba(249, 115, 22, 0.14);
+  color: #f97316;
+}
+
+.tx-status-pill.status-refunded {
+  background: rgba(168, 85, 247, 0.14);
+  color: #c084fc;
+}
+
+/* Reconciliation Pill */
+.tx-recon-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.tx-recon-pill.recon-matched {
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+  border: 1px solid rgba(16, 185, 129, 0.25);
+}
+
+.tx-recon-pill.recon-unmatched {
+  background: rgba(245, 158, 11, 0.12);
+  color: #f59e0b;
+  border: 1px solid rgba(245, 158, 11, 0.25);
+}
+
+.tx-recon-pill.recon-review {
+  background: rgba(239, 68, 68, 0.14);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+/* Receipt Download Button */
+.tx-btn-receipt-dl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(212, 175, 55, 0.12);
+  border: 1px solid rgba(212, 175, 55, 0.28);
+  color: var(--color-primary, #d4af37);
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.tx-btn-receipt-dl:hover {
+  background: var(--color-primary, #d4af37);
+  color: #111;
+}
+
+.tx-receipt-na {
+  font-size: 0.75rem;
+  color: var(--text-muted, #64748b);
+}
+
+/* Pagination Bar */
+.tx-pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding: 1rem 1.25rem;
+  border-top: 1px solid var(--border-glass, rgba(255, 255, 255, 0.06));
+}
+
+.tx-page-info {
+  font-size: 0.78rem;
+  color: var(--text-muted, #94a3b8);
+}
+
+.tx-page-info strong {
+  color: var(--text-main, #f1f5f9);
+}
+
+.tx-page-total {
+  margin-left: 6px;
+  font-size: 0.72rem;
+}
+
+.tx-page-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.tx-page-limit-select {
+  background: var(--bg-surface, #1e202a);
+  border: 1px solid var(--border-glass, rgba(255, 255, 255, 0.08));
+  color: var(--text-main, #f1f5f9);
+  padding: 0.35rem 0.6rem;
+  border-radius: 6px;
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.tx-page-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-surface, #1e202a);
+  border: 1px solid var(--border-glass, rgba(255, 255, 255, 0.08));
+  color: var(--text-main, #f1f5f9);
+  padding: 0.35rem 0.75rem;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.tx-page-nav-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.tx-page-nav-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ── Transactions Mobile Anti-Collision Polish ── */
+@media (max-width: 768px) {
+  .tx-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+  }
+
+  .tx-header-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .tx-controls-card {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+    padding: 0.85rem;
+  }
+
+  .tx-filter-tabs {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 2px;
+  }
+
+  .tx-search-box {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .tx-table-wrap {
+    -webkit-overflow-scrolling: touch;
+  }
+}

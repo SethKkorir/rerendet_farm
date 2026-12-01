@@ -218,3 +218,29 @@
   }
 }
 
+
+/* ── Single Invoice Mobile Polish ── */
+@media (max-width: 768px) {
+  .si-topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+  }
+
+  .si-topbar-left {
+    flex-wrap: wrap;
+    gap: 0.6rem;
+  }
+
+  .si-topbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    width: 100%;
+  }
+
+  .si-topbar-actions button {
+    flex: 1 1 120px;
+    justify-content: center;
+  }
+}
