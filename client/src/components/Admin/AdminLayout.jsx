@@ -1,5 +1,5 @@
 // src/components/Admin/AdminLayout.jsx
-import React, { useState, useContext, useEffect } from 'react';
+import React, { useState, useContext, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { AppContext } from '../../context/AppContext';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -15,17 +15,18 @@ import {
 } from 'react-icons/fa';
 import './AdminLayout.css';
 import './AdminMobile.css';
+import './AdminMobileSystem.css';
 import CommandPalette from './CommandPalette';
 import AlertCenter from './AlertCenter';
 import API, { getAdminAlerts, getAdminSessions, revokeAllOtherAdminSessions } from '../../api/api';
 
-// Bottom nav items (5 most used on mobile)
+// Bottom nav items (5 core daily areas; everything else cleanly inside "More")
 const BOTTOM_NAV = [
   { id: 'dashboard', label: 'Home', Icon: FaTachometerAlt, color: '#D4AF37', bg: 'rgba(212,175,55,0.18)', path: '/admin' },
-  { id: 'orders', label: 'Orders', Icon: FaShoppingBag, color: '#3b82f6', bg: 'rgba(59,130,246,0.18)', path: '/admin/orders' },
-  { id: 'products', label: 'Products', Icon: FaBox, color: '#10b981', bg: 'rgba(16,185,129,0.18)', path: '/admin/products' },
-  { id: 'analytics', label: 'Stats', Icon: FaChartBar, color: '#06b6d4', bg: 'rgba(6,182,212,0.18)', path: '/admin/analytics' },
-  { id: 'settings', label: 'More', Icon: FaBars, color: '#94a3b8', bg: 'rgba(148,163,184,0.18)', path: null },
+  { id: 'orders', label: 'Orders', Icon: FaShoppingBag, color: '#D4AF37', bg: 'rgba(212,175,55,0.18)', path: '/admin/orders' },
+  { id: 'transactions', label: 'Transactions', Icon: FaReceipt, color: '#D4AF37', bg: 'rgba(212,175,55,0.18)', path: '/admin/transactions' },
+  { id: 'products', label: 'Products', Icon: FaBox, color: '#D4AF37', bg: 'rgba(212,175,55,0.18)', path: '/admin/products' },
+  { id: 'more', label: 'More', Icon: FaBars, color: '#94a3b8', bg: 'rgba(148,163,184,0.18)', path: null },
 ];
 
 // ─── Navigation structure ────────────────────────────────────
@@ -91,6 +92,82 @@ const AdminLayout = ({ children }) => {
       setSidebarOpen(false);
     }
   }, [location.pathname]);
+
+  // ── Offline detection ──
+  const [isOffline, setIsOffline] = useState(() => (typeof navigator !== 'undefined' ? !navigator.onLine : false));
+  useEffect(() => {
+    const goOffline = () => setIsOffline(true);
+    const goOnline = () => setIsOffline(false);
+    window.addEventListener('offline', goOffline);
+    window.addEventListener('online', goOnline);
+    return () => {
+      window.removeEventListener('offline', goOffline);
+      window.removeEventListener('online', goOnline);
+    };
+  }, []);
+
+  // ── Pull-to-Refresh (mobile touch gesture from top) ──
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [pullDistance, setPullDistance] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const contentRef = useRef(null);
+  const pullStartYRef = useRef(null);
+  const pullActiveRef = useRef(false);
+  const PULL_THRESHOLD = 62;
+
+  const handleTouchStart = (e) => {
+    if (isRefreshing || e.touches.length !== 1) return;
+    const target = e.target;
+    if (target?.closest?.('.om-drawer, .tx-modal, .pm-modal-clean, .um-drawer, .um-reset-modal, .mobile-drawer-sheet, .rm-pdf-modal-content, [role="dialog"]')) {
+      return;
+    }
+    const contentTop = contentRef.current ? contentRef.current.scrollTop : 0;
+    const winTop = typeof window !== 'undefined' ? window.scrollY : 0;
+    if (winTop <= 0 && contentTop <= 0) {
+      pullStartYRef.current = e.touches[0].clientY;
+      pullActiveRef.current = true;
+    }
+  };
+
+  const handleTouchMove = (e) => {
+    if (!pullActiveRef.current || pullStartYRef.current === null || isRefreshing) return;
+    const delta = e.touches[0].clientY - pullStartYRef.current;
+    if (delta <= 0) {
+      if (pullDistance !== 0) setPullDistance(0);
+      return;
+    }
+    const contentTop = contentRef.current ? contentRef.current.scrollTop : 0;
+    const winTop = typeof window !== 'undefined' ? window.scrollY : 0;
+    if (winTop > 0 || contentTop > 0) {
+      pullActiveRef.current = false;
+      setPullDistance(0);
+      return;
+    }
+    if (delta > 10) {
+      const damped = Math.min(92, (delta - 10) * 0.48);
+      setPullDistance(damped);
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (!pullActiveRef.current) return;
+    pullActiveRef.current = false;
+    pullStartYRef.current = null;
+
+    if (pullDistance >= PULL_THRESHOLD && !isRefreshing) {
+      setIsRefreshing(true);
+      setPullDistance(52);
+      fetchAlertCounts?.();
+      fetchLiveCounts?.();
+      setRefreshKey((k) => k + 1);
+      setTimeout(() => {
+        setIsRefreshing(false);
+        setPullDistance(0);
+      }, 650);
+    } else {
+      setPullDistance(0);
+    }
+  };
 
   // ── Theme ──
   const [adminDark, setAdminDark] = useState(() => localStorage.getItem('darkMode') === 'true');
@@ -416,7 +493,13 @@ const AdminLayout = ({ children }) => {
       )}
 
       {/* ═══ MAIN ═══ */}
-      <div className="admin-main">
+      <div
+        className="admin-main"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+      >
         {/* ── Header Bar (Clean, Minimal, Quiet Luxury) ── */}
         <header className="admin-header">
           <div className="header-left">
@@ -497,42 +580,55 @@ const AdminLayout = ({ children }) => {
           </div>
         </header>
 
-        <main className="admin-content">{children}</main>
+        {isOffline && (
+          <div className="am-offline-banner" role="status" aria-live="polite">
+            Offline — reconnect to save changes
+          </div>
+        )}
+
+        {(pullDistance > 0 || isRefreshing) && (
+          <div
+            className={`am-ptr-indicator ${isRefreshing ? 'refreshing' : ''} ${pullDistance >= PULL_THRESHOLD ? 'ready' : ''}`}
+            style={{ height: `${pullDistance}px` }}
+            aria-hidden={!isRefreshing}
+          >
+            <span
+              className="am-ptr-spinner"
+              style={!isRefreshing ? { transform: `rotate(${Math.round(pullDistance * 4)}deg)` } : undefined}
+            />
+          </div>
+        )}
+
+        <main className="admin-content" ref={contentRef} key={refreshKey}>{children}</main>
       </div>
 
       {/* ═══ MOBILE BOTTOM NAV ═══ */}
       <nav className="admin-bottom-nav" role="navigation" aria-label="Mobile navigation">
         {BOTTOM_NAV.map(item => {
-          const isActive = item.id === activeMenu;
           const isMore = item.path === null;
+          const isActive = isMore
+            ? mobileDrawerOpen || !['dashboard', 'orders', 'transactions', 'products'].includes(activeMenu)
+            : item.id === activeMenu && !mobileDrawerOpen;
           return (
             <button
               key={item.id}
               className={`bn-item ${isActive ? 'active' : ''}`}
-              style={{ '--bn-color': item.color, '--bn-bg': item.bg }}
               onClick={() => {
                 if (isMore) {
-                  setMobileDrawerOpen(true);
+                  setMobileDrawerOpen(prev => !prev);
                 } else {
+                  setMobileDrawerOpen(false);
                   handleMenuClick(item);
                 }
               }}
               aria-label={item.label}
+              aria-current={isActive ? 'page' : undefined}
             >
               <span className="bn-icon"><item.Icon /></span>
               <span className="bn-label">{item.label}</span>
             </button>
           );
         })}
-        <button
-          className="bn-item bn-logout"
-          style={{ '--bn-color': '#ef4444', '--bn-bg': 'rgba(239,68,68,0.18)' }}
-          onClick={handleLogout}
-          aria-label="Logout"
-        >
-          <span className="bn-icon"><FaSignOutAlt /></span>
-          <span className="bn-label">Logout</span>
-        </button>
       </nav>
 
       {/* ═══ MOBILE APP DRAWER / BOTTOM SHEET (Comes down like an app) ═══ */}

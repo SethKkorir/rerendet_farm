@@ -2509,4 +2509,58 @@ select.st-input {
   }
 }
 
+@media (max-width: 768px) {
+  .st-layout,
+  .st-grid,
+  .st-form-grid,
+  .st-two-col {
+    grid-template-columns: 1fr !important;
+  }
+
+  .st-tabs,
+  .st-sidebar-nav {
+    display: flex;
+    flex-direction: row;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    gap: 0.4rem;
+    scrollbar-width: none;
+    padding-bottom: 4px;
+  }
+
+  .st-tabs::-webkit-scrollbar,
+  .st-sidebar-nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .st-hours-row {
+    grid-template-columns: 1fr;
+    gap: 0.6rem;
+  }
+
+  .st-hours-row:hover {
+    margin: 0;
+    padding: 0.9rem 0;
+  }
+
+  .st-about-img-preview {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .st-test-row,
+  .st-pmodal-bottom-actions {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .st-save-bar,
+  .st-footer-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 10;
+    padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
 

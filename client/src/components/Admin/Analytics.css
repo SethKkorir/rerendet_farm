@@ -838,24 +838,61 @@
 ============================================== */
 @media (max-width: 768px) {
   .analytics-dashboard {
-    padding: 1rem;
+    padding: 0.75rem;
   }
 
   .an-header {
     flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
   }
 
   .an-header-controls {
     width: 100%;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
   }
 
   .an-timeframe-pills {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    max-width: 100%;
+    scrollbar-width: none;
+  }
+
+  .an-timeframe-pills::-webkit-scrollbar {
+    display: none;
+  }
+
+  .an-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0.65rem;
+  }
+
+  .an-kpi-card,
+  .an-secondary-card {
+    padding: 0.85rem;
+  }
+
+  .an-stat-value,
+  .an-sk-value {
+    font-size: 1.12rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .an-chart-header {
+    padding: 0.9rem 1rem;
     flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .an-chart-body {
+    padding: 0.85rem 0.65rem;
   }
 
   .an-leader-row {
-    grid-template-columns: 32px 1fr 80px;
+    grid-template-columns: 28px 1fr 76px;
   }
 
   .an-leader-bar,
@@ -868,18 +905,6 @@
   }
 
   .an-cat-row {
-    grid-template-columns: 10px 100px 1fr 35px;
-  }
-
-  /* Charts still need their explicit height — no override here */
-}
-
-@media (max-width: 480px) {
-  .an-kpi-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .an-stat-value {
-    font-size: 1.25rem;
+    grid-template-columns: 10px 92px 1fr 34px;
   }
 }

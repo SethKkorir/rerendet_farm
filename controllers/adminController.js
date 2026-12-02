@@ -1500,7 +1500,7 @@ const updateContactStatus = asyncHandler(async (req, res) => {
               
               <p style="margin-top: 30px; font-size: 14px; color: #777;">
                 Warm regards,<br>
-                The Rerendet Coffee Concierge Team
+                The Rerendet Coffee Team
               </p>
             </div>
             

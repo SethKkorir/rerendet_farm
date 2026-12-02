@@ -4,7 +4,6 @@ import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   FaArrowRight,
-  FaArrowLeft,
   FaCoffee,
   FaTruck,
   FaClock,
@@ -143,25 +142,6 @@ const TrackOrder = () => {
 
   return (
     <div className="track-order-page">
-      {/* Top Bar Navigation */}
-      <div className="track-top-bar">
-        <Link to="/" className="track-back-home-btn" title="Return to store homepage">
-          <FaArrowLeft className="track-back-arrow" />
-          <span>Back to Home</span>
-        </Link>
-
-        <a
-          href={`https://wa.me/${adminWhatsApp}?text=${encodeURIComponent('Hi Rerendet Farm, please help me track my coffee order.')}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="track-support-pill"
-          title="Direct WhatsApp Support"
-        >
-          <FaWhatsapp className="track-support-icon" />
-          <span>Need Help? Roastery WhatsApp</span>
-        </a>
-      </div>
-
       <div className="track-hero">
         <div className="track-container">
           <motion.div
@@ -223,7 +203,7 @@ const TrackOrder = () => {
                     <div className="track-empty-results">
                       <p>No order found matching tracking code <strong>{lastSearched}</strong>.</p>
                       <p className="track-empty-sub">
-                        Please check your tracking code, or chat with our roastery desk to locate your roast:
+                        Please check your tracking code, or message us on WhatsApp for help:
                       </p>
                       <a
                         href={`https://wa.me/${adminWhatsApp}?text=${encodeURIComponent(`Hi Rerendet Farm, I'm checking tracking code ${lastSearched} and need help tracking it.`)}`}
@@ -231,7 +211,7 @@ const TrackOrder = () => {
                         rel="noopener noreferrer"
                         className="track-empty-wa-btn"
                       >
-                        <FaWhatsapp /> Chat with Roastery Desk
+                        <FaWhatsapp /> Chat on WhatsApp
                       </a>
                     </div>
                   ) : (
@@ -332,14 +312,14 @@ const TrackOrder = () => {
                         href={`https://wa.me/${adminWhatsApp}?text=${encodeURIComponent('Hi Rerendet Farm, please help me find my order tracking code.')}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="track-helper-item track-helper-link"
-                        title="Chat with Bomet Roastery Desk on WhatsApp"
+                        className="track-helper-item"
+                        title="Chat with us on WhatsApp"
                       >
                         <div className="track-helper-icon-box" style={{ color: '#25D366' }}>
                           <FaWhatsapp />
                         </div>
-                        <h4>Roastery WhatsApp ↗</h4>
-                        <p>Message our Bomet roastery desk directly and we will look up your tracking code in seconds.</p>
+                        <h4>WhatsApp Support</h4>
+                        <p>Message us directly on WhatsApp and we will look up your tracking code.</p>
                       </a>
                     </div>
                   </motion.div>

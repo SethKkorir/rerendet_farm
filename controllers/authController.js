@@ -1349,7 +1349,7 @@ const changePassword = asyncHandler(async (req, res) => {
     if (timeSinceLastChange < cooldownMs) {
       const remainingDays = Math.ceil((cooldownMs - timeSinceLastChange) / (24 * 60 * 60 * 1000));
       res.status(429);
-      throw new Error(`Security Policy: Passwords can only be updated once every 30 days for account protection. You can change your password again in ${remainingDays} day${remainingDays > 1 ? 's' : ''}, or submit a request to our roastery concierge to grant an emergency password change unlock.`);
+      throw new Error(`Security Policy: Passwords can only be updated once every 30 days for account protection. You can change your password again in ${remainingDays} day${remainingDays > 1 ? 's' : ''}, or contact our support team to request an early password unlock.`);
     }
   }
 

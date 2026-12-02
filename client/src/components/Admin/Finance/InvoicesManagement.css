@@ -510,7 +510,37 @@
 }
 
 
-/* ── Invoices Directory Mobile Polish ── */
+/* ── Invoices Directory Mobile App Layout ── */
+.im-mobile-list {
+  padding: 0.75rem;
+}
+
+.im-m-doc {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.im-m-doc strong {
+  font-size: 0.88rem;
+  color: var(--text-main);
+}
+
+.im-m-sub {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.im-m-client {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--text-main);
+}
+
 @media (max-width: 768px) {
   .im-header {
     flex-direction: column;
@@ -528,17 +558,35 @@
     justify-content: center;
   }
 
+  .im-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0.65rem;
+  }
+
+  .im-kpi-card {
+    padding: 0.85rem;
+  }
+
+  .im-kpi-val {
+    font-size: 1.1rem;
+  }
+
   .im-controls-card {
     flex-direction: column;
     align-items: stretch;
-    gap: 0.75rem;
-    padding: 0.85rem;
+    gap: 0.65rem;
+    padding: 0.8rem;
   }
 
   .im-filter-tabs {
     overflow-x: auto;
     flex-wrap: nowrap;
     padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+
+  .im-filter-tabs::-webkit-scrollbar {
+    display: none;
   }
 
   .im-search-box {

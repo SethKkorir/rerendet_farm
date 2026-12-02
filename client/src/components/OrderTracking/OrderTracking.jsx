@@ -69,7 +69,10 @@ const OrderTracking = () => {
     const isPaybill = order?.paymentMethod === 'paybill';
     const isCod = order?.paymentMethod === 'cod';
     const isPartial = Boolean(order && !isCancelled && order.paymentStatus === 'partially_paid');
+    const isPaymentFailed = Boolean(order && !isCancelled && !isPaid && order.paymentStatus === 'failed');
     const isPaybillUnpaid = Boolean(order && !isCancelled && isPaybill && !isPaid && !isExpired);
+    const isStkUnpaid = Boolean(order && !isCancelled && !isExpired && !isPaid && !isPaybill && !isCod);
+    const isUnpaidOrder = isPaybillUnpaid || isStkUnpaid;
     const fStatus = order?.fulfillmentStatus || 'unfulfilled';
 
     const handleConfirmDelivery = async () => {
@@ -430,6 +433,20 @@ const OrderTracking = () => {
             { id: 'delivered', label: 'Delivered', icon: <FaBox />, desc: 'Arrived at your door' }
         ];
         currentStatusIndex = 1;
+    } else if (isStkUnpaid) {
+        progressSteps = [
+            { id: 'placed', label: 'Order Created', icon: <FaCoffee />, desc: 'Awaiting M-Pesa payment' },
+            {
+                id: 'awaiting_payment',
+                label: isPaymentFailed ? 'Payment Not Completed' : 'Awaiting M-Pesa Payment',
+                icon: isPaymentFailed ? <FaExclamationTriangle /> : <FaClock />,
+                desc: isPaymentFailed ? 'M-Pesa prompt cancelled or failed' : 'Complete M-Pesa PIN prompt'
+            },
+            { id: 'roasting', label: 'Roasting & Packaging', icon: <FaWarehouse />, desc: 'Starts upon payment' },
+            { id: 'shipping', label: 'Out for Delivery', icon: <FaTruck />, desc: 'Highland courier dispatch' },
+            { id: 'delivered', label: 'Delivered', icon: <FaBox />, desc: 'Arrived at your door' }
+        ];
+        currentStatusIndex = 1;
     } else if (isCod) {
         progressSteps = [
             { id: 'placed', label: 'Order Placed', icon: <FaCoffee />, desc: 'Logged & confirmed' },
@@ -482,7 +499,7 @@ const OrderTracking = () => {
                         <span>Live Dispatch Sync</span>
                     </div>
 
-                    {(isPaid || order.receipt?.receiptNumber) && (
+                    {isPaid && (
                         <a
                             href={receiptUrl}
                             target="_blank"
@@ -497,7 +514,7 @@ const OrderTracking = () => {
 
             {/* Main Hero Header */}
             <header className="ot-hub-hero">
-                <div className="ot-hero-kicker">RERENDET HIGHLAND ROASTERY · BOMET, KENYA</div>
+                <div className="ot-hero-kicker">Rerendet Coffee · Bomet, Kenya</div>
 
                 <div className="ot-hero-headline-row">
                     <div className="ot-hero-text">
@@ -510,7 +527,9 @@ const OrderTracking = () => {
                                         ? `Thank you, ${customerFirstName}! Your roast is in progress.`
                                         : isPaybillUnpaid
                                             ? `Thank you, ${customerFirstName}! Order Reserved.`
-                                            : `Thank you, ${customerFirstName}! Order Confirmed.`}
+                                            : isStkUnpaid
+                                                ? (isPaymentFailed ? 'M-Pesa Payment Not Completed' : 'Complete Your M-Pesa Payment')
+                                                : `Thank you, ${customerFirstName}! Order Confirmed.`}
                         </h1>
                         <p className="ot-hero-sub">
                             {isCancelled
@@ -521,18 +540,24 @@ const OrderTracking = () => {
                                         ? 'Your payment is confirmed. Our roastmasters are batch-roasting and packing your fresh highland coffee in Bomet.'
                                         : isPaybillUnpaid
                                             ? `Your highland coffee is safely reserved. Complete your DTB Paybill payment below to initiate roasting.`
-                                            : 'Your cash on delivery order has been logged and is scheduled for farm preparation.'}
+                                            : isStkUnpaid
+                                                ? (isPaymentFailed
+                                                    ? 'Your M-Pesa payment was cancelled or could not be completed. No money was deducted. Retry the M-Pesa prompt below to confirm your order.'
+                                                    : 'Your order has not been paid yet. Complete the M-Pesa prompt below to confirm your order and begin roasting.')
+                                                : 'Your cash on delivery order has been logged and is scheduled for farm preparation.'}
                         </p>
                     </div>
 
                     {/* Prominent Status Pill */}
-                    <div className={`ot-hero-status-pill ${isCancelled ? 'cancelled' : isExpired ? 'expired' : isPaybillUnpaid ? (isReported ? 'reported' : 'pending') : fStatus === 'delivered' ? 'delivered' : 'paid'}`}>
+                    <div className={`ot-hero-status-pill ${isCancelled ? 'cancelled' : isExpired ? 'expired' : isPaymentFailed ? 'cancelled' : isUnpaidOrder ? (isReported ? 'reported' : 'pending') : fStatus === 'delivered' ? 'delivered' : 'paid'}`}>
                         {isCancelled ? (
                             <><span>✕</span> Cancelled</>
                         ) : isExpired ? (
                             <><FaClock /> Reservation Expired</>
                         ) : isPaybillUnpaid ? (
                             isReported ? <><FaCheckCircle /> Verification In Progress</> : <><FaClock /> Awaiting Paybill Payment</>
+                        ) : isStkUnpaid ? (
+                            isPaymentFailed ? <><FaExclamationTriangle /> Payment Not Completed</> : <><FaClock /> Awaiting M-Pesa Payment</>
                         ) : fStatus === 'delivered' ? (
                             <><FaCheckCircle /> Package Delivered</>
                         ) : fStatus === 'shipped' ? (
@@ -633,8 +658,8 @@ const OrderTracking = () => {
 
                             <div className="ot-stepper-flow">
                                 {progressSteps.map((step, index) => {
-                                    const isCompleted = index < currentStatusIndex || (!isPaybillUnpaid && fStatus === 'delivered');
-                                    const isActive = index === currentStatusIndex && !isExpired && (isPaybillUnpaid || fStatus !== 'delivered');
+                                    const isCompleted = index < currentStatusIndex || (!isUnpaidOrder && fStatus === 'delivered');
+                                    const isActive = index === currentStatusIndex && !isExpired && (isUnpaidOrder || fStatus !== 'delivered');
 
                                     return (
                                         <div
@@ -665,7 +690,58 @@ const OrderTracking = () => {
                         </section>
                     )}
 
-                    {/* 2. Unpaid Paybill Instructions Card (Only when Unpaid) */}
+                    {/* 2a. Unpaid M-Pesa STK Action Card (Zero DTB Paybill mention) */}
+                    {isStkUnpaid && (
+                        <section className="ot-card ot-paybill-action-card">
+                            <div style={{ padding: '1.25rem 1.4rem' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', marginBottom: '0.6rem' }}>
+                                    <FaMobileAlt size={18} style={{ color: '#D4AF37' }} />
+                                    <h3 className="ot-card-title" style={{ margin: 0, fontSize: '1rem' }}>
+                                        {isPaymentFailed ? 'Retry M-Pesa Payment' : 'Complete M-Pesa Payment'}
+                                    </h3>
+                                </div>
+                                <p style={{ margin: '0 0 1rem', fontSize: '0.86rem', color: 'var(--text-muted, #64748B)', lineHeight: 1.5 }}>
+                                    Enter your M-Pesa phone number to receive a fresh PIN prompt for <strong>KES {Number(order.total || 0).toLocaleString()}</strong>.
+                                </p>
+                                <form onSubmit={handlePayViaStkPrompt} style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center' }}>
+                                    <input
+                                        type="tel"
+                                        value={stkPhone}
+                                        onChange={(e) => setStkPhone(e.target.value)}
+                                        placeholder="07XX XXX XXX"
+                                        aria-label="M-Pesa phone number"
+                                        style={{
+                                            flex: '1 1 180px',
+                                            padding: '0.7rem 0.9rem',
+                                            borderRadius: '8px',
+                                            border: '1px solid #CBD5E1',
+                                            fontSize: '0.95rem'
+                                        }}
+                                    />
+                                    <button
+                                        type="submit"
+                                        className="ot-btn primary"
+                                        disabled={stkState === 'sending'}
+                                        style={{ padding: '0.72rem 1.2rem' }}
+                                    >
+                                        {stkState === 'sending' ? 'Sending prompt...' : 'Send M-Pesa PIN Prompt'}
+                                    </button>
+                                </form>
+                                {stkMessage && (
+                                    <p style={{
+                                        margin: '0.75rem 0 0',
+                                        fontSize: '0.84rem',
+                                        fontWeight: 600,
+                                        color: stkState === 'error' ? '#DC2626' : '#047857'
+                                    }}>
+                                        {stkMessage}
+                                    </p>
+                                )}
+                            </div>
+                        </section>
+                    )}
+
+                    {/* 2. Unpaid Paybill Instructions Card (Only when Unpaid Paybill) */}
                     {isPaybillUnpaid && (
                         <section className="ot-card ot-paybill-action-card">
                             {isReported ? (
@@ -676,7 +752,7 @@ const OrderTracking = () => {
                                     <div style={{ flex: 1 }}>
                                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.4rem', marginBottom: '0.25rem' }}>
                                             <h3 className="ot-card-title" style={{ margin: 0, fontSize: '1rem', color: '#92400E' }}>
-                                                Payment Verification In Progress
+                                                Payment Being Verified
                                             </h3>
                                             {order.paymentReporting?.mpesaCode && (
                                                 <span style={{
@@ -694,7 +770,7 @@ const OrderTracking = () => {
                                             )}
                                         </div>
                                         <p style={{ margin: 0, fontSize: '0.84rem', color: '#78350F', lineHeight: 1.5 }}>
-                                            Our finance team is verifying your DTB transaction against bank statements. Your fresh beans are safely reserved.
+                                            Your payment is being verified. Your order is reserved.
                                         </p>
                                     </div>
                                 </div>
@@ -1189,15 +1265,15 @@ const OrderTracking = () => {
                         </div>
                     </section>
 
-                    {/* Highland Roastery Concierge Card */}
+                    {/* WhatsApp Support Card */}
                     <section className="ot-card ot-concierge-box">
                         <div className="ot-concierge-icon">
                             <FaWhatsapp />
                         </div>
                         <div>
-                            <h4 className="ot-concierge-title">Direct Roastery Concierge</h4>
+                            <h4 className="ot-concierge-title">Need Help with Your Order?</h4>
                             <p className="ot-concierge-sub">
-                                Have questions regarding your roast date, grind preference, or dispatch timing?
+                                Questions about your order, grind, or delivery?
                             </p>
                         </div>
                         <a
@@ -1208,7 +1284,7 @@ const OrderTracking = () => {
                             rel="noopener noreferrer"
                             className="ot-btn whatsapp"
                         >
-                            <FaWhatsapp /> Chat with Roastery Concierge
+                            <FaWhatsapp /> Chat on WhatsApp
                         </a>
                     </section>
                 </div>

@@ -1138,10 +1138,43 @@
 }
 
 @media (max-width: 650px) {
+  .db-kpi-grid,
+  .db-mini-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0.65rem;
+  }
+
+  .db-kpi-card,
+  .db-mini-kpi {
+    padding: 0.85rem;
+    border-right: none;
+  }
+
+  .db-kpi-value,
+  .db-mini-kpi-value {
+    font-size: 1.15rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .db-header,
+  .db-welcome-row,
+  .db-card-header {
+    flex-wrap: wrap;
+    gap: 0.6rem;
+  }
+
+  .db-chart-card,
+  .db-card,
+  .db-history-view {
+    padding: 0.9rem;
+    border-radius: 12px;
+  }
 
   .db-orders-thead,
   .db-orders-row {
-    grid-template-columns: 80px 1fr 100px;
+    grid-template-columns: 78px 1fr 92px;
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
   }
 
   .db-orders-row> :nth-child(4),
@@ -1151,15 +1184,13 @@
     display: none;
   }
 
-  .db-mini-kpis {
-    grid-template-columns: 1fr;
+  .db-history-pagination {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.6rem;
   }
 
-  .db-mini-kpi {
-    border-right: none;
-  }
-
-  .db-mini-kpi:nth-child(even) {
-    border-right: none;
+  .db-hpag-btns {
+    justify-content: space-between;
   }
 }

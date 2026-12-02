@@ -615,6 +615,9 @@ export const processMpesaPayment = asyncHandler(async (req, res) => {
     };
     await attempt.save();
 
+    if (order.paymentStatus === 'failed') {
+      order.paymentStatus = 'pending';
+    }
     order.orderEvents.push({
       status: 'PAYMENT_INITIATED',
       note: `M-Pesa STK Push attempt ${attempt.attemptNumber} initiated to ${formattedPhone}.`,
@@ -965,6 +968,12 @@ export const reconcileOrderStkIfDue = async (order) => {
           attemptToQuery.resultCode = Number.isFinite(Number(resultCode)) ? Number(resultCode) : null;
           attemptToQuery.resultDesc = getMpesaFailureDescription(resultCode, queryResult.ResultDesc);
           await attemptToQuery.save();
+          if (order.paymentStatus !== 'paid') {
+            await Order.updateOne(
+              { _id: order._id, paymentStatus: { $ne: 'paid' } },
+              { $set: { paymentStatus: 'failed' } }
+            );
+          }
           if (attemptToQuery.phoneNumber) {
             await releasePhonePromptGuard(attemptToQuery.phoneNumber, String(order._id));
           }
@@ -983,6 +992,12 @@ export const reconcileOrderStkIfDue = async (order) => {
           attemptToQuery.processedAt = new Date();
           attemptToQuery.resultDesc = 'M-Pesa prompt expired or was not completed. Please try again.';
           await attemptToQuery.save();
+          if (order.paymentStatus !== 'paid') {
+            await Order.updateOne(
+              { _id: order._id, paymentStatus: { $ne: 'paid' } },
+              { $set: { paymentStatus: 'failed' } }
+            );
+          }
           if (attemptToQuery.phoneNumber) {
             await releasePhonePromptGuard(attemptToQuery.phoneNumber, String(order._id));
           }

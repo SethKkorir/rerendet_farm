@@ -611,7 +611,7 @@ const createTicket = asyncHandler(async (req, res) => {
           </div>
           <p style="font-size: 15px; color: #333;">Hello <strong>${req.user.firstName}</strong>,</p>
           <p style="font-size: 14px; color: #555; line-height: 1.6;">
-            We have received your support ticket regarding <strong>"${subject}"</strong>. Our concierge support team is reviewing it and will respond within 2 to 4 business hours.
+            We have received your support ticket regarding <strong>"${subject}"</strong>. Our support team is reviewing it and will respond within 2 to 4 business hours.
           </p>
           <div style="padding: 14px 18px; background-color: #f9f6f0; border-left: 4px solid #D4AF37; border-radius: 6px; margin: 20px 0;">
             <p style="margin: 0; font-size: 13px; color: #333;"><strong>Ticket Reference:</strong> #${ticketRef}</p>

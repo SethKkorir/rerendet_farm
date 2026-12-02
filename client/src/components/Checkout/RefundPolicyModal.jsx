@@ -132,7 +132,7 @@ const RefundPolicyModal = ({ isOpen, onClose, publicSettings }) => {
             )}
 
             <div className="chk-policy-callout">
-              <strong>Peace of Mind Promise:</strong> If anything about your coffee does not meet the exceptional standard we promise, our roastery concierge will replace it promptly or issue a full refund.
+              <strong>Peace of Mind Promise:</strong> If anything about your coffee does not meet the exceptional standard we promise, our team will replace it promptly or issue a full refund.
             </div>
           </div>
         </div>

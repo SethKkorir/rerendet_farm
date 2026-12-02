@@ -153,7 +153,7 @@ const Contact = () => {
                   <span className="wa-card-title">Instant WhatsApp Support</span>
                   <span className="wa-card-pill">Fastest Response</span>
                 </div>
-                <p className="wa-card-desc">Chat directly with our roasting team & farm concierge</p>
+                <p className="wa-card-desc">Chat directly with our team on WhatsApp</p>
               </div>
             </div>
 

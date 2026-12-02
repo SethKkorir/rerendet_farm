@@ -670,12 +670,47 @@
 /* Responsive adjustments */
 @media (max-width: 900px) {
   .reports-management {
-    padding: 16px;
+    padding: 12px;
   }
   .rm-pdf-modal-content {
-    height: 95vh;
+    height: 95dvh;
   }
   .presets-grid {
     grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .reports-management {
+    padding: 8px;
+  }
+
+  .presets-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .rm-header,
+  .rm-controls,
+  .table-pagination {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .rm-pdf-modal-overlay {
+    padding: 0;
+  }
+
+  .rm-pdf-modal-content {
+    height: 100dvh;
+    border-radius: 0;
+  }
+
+  .pdf-modal-header,
+  .pdf-modal-footer {
+    padding: 12px 14px;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 }

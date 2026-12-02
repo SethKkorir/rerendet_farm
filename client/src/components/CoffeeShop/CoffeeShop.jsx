@@ -509,7 +509,7 @@ const CoffeeCard = ({ product, index, handleAddToCart, addingToCart, setSelected
               type="button"
               className="cs-wa-concierge-btn"
               onClick={onWhatsAppClick}
-              title="Order directly with Roastmaster Concierge on WhatsApp"
+              title="Order directly on WhatsApp"
               aria-label="Order on WhatsApp"
             >
               <FaWhatsapp />

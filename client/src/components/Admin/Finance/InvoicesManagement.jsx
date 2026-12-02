@@ -241,8 +241,9 @@ const InvoicesManagement = () => {
             </button>
           </div>
         ) : (
-          <div className="im-table-wrap">
-            <table className="im-table">
+          <>
+            <div className="im-table-wrap am-desktop-table-only">
+              <table className="im-table">
               <thead>
                 <tr>
                   <th className="col-doc">Invoice / Document</th>
@@ -348,6 +349,50 @@ const InvoicesManagement = () => {
               </tbody>
             </table>
           </div>
+
+          {/* Mobile Card List (<640px) */}
+          <div className="am-mobile-list im-mobile-list">
+            {invoices.map((inv) => (
+              <div
+                key={inv._id}
+                role="button"
+                tabIndex={0}
+                className="am-mobile-card im-m-card"
+                onClick={() => navigate(`/admin/invoices/${inv._id}`)}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') navigate(`/admin/invoices/${inv._id}`); }}
+              >
+                <div className="am-card-top">
+                  <div className="im-m-doc">
+                    <strong>{inv.invoiceNumber}</strong>
+                    <span className="im-m-sub">
+                      {inv.issuer?.mode === 'custom' && inv.issuer?.name ? `${inv.issuer.name} · ` : ''}
+                      {inv.paymentMethod}
+                    </span>
+                  </div>
+                  <strong className="am-num">{formatCurrency(inv.total, inv.currency || 'KES')}</strong>
+                </div>
+                <div className="im-m-client">
+                  <span>{inv.client?.name || 'Customer'}{inv.client?.company ? ` · ${inv.client.company}` : ''}</span>
+                  <span className="im-m-sub">Due {new Date(inv.dueDate || inv.createdAt).toLocaleDateString()}</span>
+                </div>
+                <div className="am-card-bottom">
+                  <span className={`im-status-pill ${inv.status}`}>
+                    ● {inv.status.charAt(0).toUpperCase() + inv.status.slice(1)}
+                  </span>
+                  {inv.status !== 'paid' && (
+                    <button
+                      type="button"
+                      className="im-action-mark-paid"
+                      onClick={(e) => handleMarkPaid(inv._id, e)}
+                    >
+                      Mark Paid
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+          </>
         )}
       </div>
 

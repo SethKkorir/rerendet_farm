@@ -522,8 +522,9 @@ const GatewayLog = () => {
             <p>Try switching to "All Time" or adjusting your search and date range filters.</p>
           </div>
         ) : (
-          <div className="tx-table-wrap">
-            <table className="tx-table">
+          <>
+            <div className="tx-table-wrap am-desktop-table-only">
+              <table className="tx-table">
               <thead>
                 <tr>
                   <th>Transaction ID</th>
@@ -740,6 +741,67 @@ const GatewayLog = () => {
               </tbody>
             </table>
           </div>
+
+          {/* Mobile Card List (<640px) */}
+          <div className="am-mobile-list tx-mobile-list">
+            {transactions.map((tx) => {
+              const isRefund = tx.type === 'refund';
+              const displayStatus = tx.displayStatus || tx.status;
+              const orderNum = tx.orderNumber || tx.order?.orderNumber;
+              const refCode = tx.mpesaReceiptNumber || tx.transactionId || tx._id;
+              return (
+                <div
+                  key={tx._id}
+                  role="button"
+                  tabIndex={0}
+                  className={`am-mobile-card tx-m-card ${isRefund ? 'tx-row-refund' : ''}`}
+                  onClick={() => handleOpenDetail(tx)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleOpenDetail(tx); }}
+                >
+                  <div className="am-card-top">
+                    <div className="tx-m-id-wrap">
+                      <span className="tx-m-code">{String(refCode).slice(0, 16)}</span>
+                      <button
+                        type="button"
+                        className="tx-copy-btn"
+                        aria-label="Copy reference"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleCopy(refCode);
+                        }}
+                      >
+                        <Copy size={12} />
+                      </button>
+                    </div>
+                    <strong className="tx-m-amt am-num">
+                      {isRefund ? '−' : ''}{formatCurrency(tx.amount)}
+                    </strong>
+                  </div>
+
+                  <div className="tx-m-meta">
+                    <span>{tx.provider === 'STRIPE' ? 'Card' : tx.provider}</span>
+                    {orderNum && <span>#{orderNum}</span>}
+                    {tx.phone && (
+                      <a href={`tel:${tx.phone}`} onClick={(e) => e.stopPropagation()}>
+                        {tx.phone}
+                      </a>
+                    )}
+                  </div>
+
+                  <div className="am-card-bottom">
+                    <span className={`tx-status-pill ${String(displayStatus || '').toLowerCase()}`}>
+                      {displayStatus}
+                    </span>
+                    <span className="tx-m-date">
+                      {new Date(tx.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} ·{' '}
+                      {new Date(tx.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          </>
         )}
 
         {/* ─── PAGINATION BAR ─── */}

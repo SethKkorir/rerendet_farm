@@ -579,11 +579,39 @@ function Checkout() {
   useEffect(() => {
     if (!activeOrder?.orderId) return;
     setClaimOrderNumber(activeOrder.orderNumber || '');
-    pollStatusOnce(activeOrder).then((isTerminal) => {
-      if (!isTerminal) {
-        startOrderPolling(activeOrder);
-      }
-    });
+    getOrderStatus(
+      activeOrder.orderId,
+      activeOrder.accessToken ? { token: activeOrder.accessToken } : {}
+    )
+      .then((res) => {
+        const data = res?.data;
+        if (!data) return;
+        const uiState = String(data.uiState || '').toLowerCase();
+        const payStat = String(data.paymentStatus || '').toLowerCase();
+        const orderStat = String(data.status || data.orderStatus || '').toLowerCase();
+        // Never restore a stale failed/cancelled/expired/idle session on fresh page load
+        if (
+          ['failed', 'expired', 'refunded', 'idle'].includes(uiState) ||
+          ['failed', 'expired', 'refunded'].includes(payStat) ||
+          orderStat === 'cancelled'
+        ) {
+          persistActiveOrderSession(null);
+          orderIdempotencyKeyRef.current = null;
+          setPaymentState('idle');
+          return;
+        }
+        const isTerminal = Boolean(applyOrderStatusPayload(data, activeOrder));
+        if (!isTerminal) {
+          startOrderPolling(activeOrder);
+        }
+      })
+      .catch((err) => {
+        if (err?.response?.status === 404 || err?.response?.status === 410) {
+          persistActiveOrderSession(null);
+          orderIdempotencyKeyRef.current = null;
+          setPaymentState('idle');
+        }
+      });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Resume polling immediately on browser's online event
@@ -694,7 +722,27 @@ function Checkout() {
         return;
       }
 
-      // 4. Confirmed initiation rejection where no push was sent
+      // 4. Order permanently unpayable / max attempts reached / expired: clear dead order session so retry creates a fresh order
+      if (
+        status === 410 ||
+        (status === 429 && resp?.code !== 'PHONE_RATE_LIMIT') ||
+        (status === 409 && resp?.code !== 'PHONE_BUSY' && resp?.code !== 'PAYMENT_LOCKED')
+      ) {
+        stopPolling();
+        persistActiveOrderSession(null);
+        orderIdempotencyKeyRef.current = null;
+        setPaymentState('failed');
+        setCanRetryPayment(true);
+        setRetryCountdownSec(0);
+        setPaymentMessage(
+          status === 429
+            ? 'Too many M-Pesa attempts on the previous order. Tap below to start a fresh payment.'
+            : (resp?.message || 'Previous payment session expired. Tap below to start a fresh payment.')
+        );
+        return;
+      }
+
+      // 5. Confirmed initiation rejection where no push was sent
       stopPolling();
       setPaymentState('failed');
       setCanRetryPayment(true);
@@ -958,6 +1006,7 @@ function Checkout() {
     stopPolling();
     if (retryNetworkTimeoutRef.current) clearTimeout(retryNetworkTimeoutRef.current);
     persistActiveOrderSession(null);
+    orderIdempotencyKeyRef.current = null;
     setPaymentState('idle');
     setPaymentMessage('');
     setWarningBanner(null);
@@ -1677,39 +1726,35 @@ function Checkout() {
               </div>
             )}
 
-            {/* Payment Action or Inline Waiting State */}
-            <div aria-live="polite" aria-atomic="true">
-              {paymentState === 'idle' || paymentState === 'submitting' ? (
-                <>
-                  <button
-                    type="submit"
-                    className="chk-gold-pay-btn"
-                    disabled={!isFormValid || calculatingTotals || paymentState === 'submitting'}
-                  >
-                    {paymentState === 'submitting' ? (
-                      <span>{paymentMethodChoice === 'dtb_paybill' ? 'Initializing DTB Paybill order...' : 'Sending M-Pesa prompt...'}</span>
-                    ) : (
-                      <span>
-                        {paymentMethodChoice === 'dtb_paybill'
-                          ? `Proceed to DTB Paybill${pricing.total !== null ? ` (KES ${pricing.total.toLocaleString()})` : ''}`
-                          : `Pay with M-Pesa${pricing.total !== null ? ` (KES ${pricing.total.toLocaleString()})` : ''}`}
-                      </span>
-                    )}
-                  </button>
-                  {paymentMethodChoice === 'dtb_paybill' && (
-                    <div style={{ fontSize: '0.73rem', color: '#64748B', textAlign: 'center', marginTop: '0.45rem' }}>
-                      💡 Click above to reserve stock and receive your Diamond Trust Bank Paybill details.
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className={`chk-waiting-card state-${paymentState}`} role="status">
+            {/* Payment Action Button */}
+            <div>
+              <button
+                type="submit"
+                className="chk-gold-pay-btn"
+                disabled={!isFormValid || calculatingTotals || paymentState !== 'idle'}
+              >
+                {paymentState === 'submitting' ? (
+                  <span>{paymentMethodChoice === 'dtb_paybill' ? 'Preparing DTB Paybill...' : 'Sending M-Pesa prompt...'}</span>
+                ) : (
+                  <span>
+                    {paymentMethodChoice === 'dtb_paybill'
+                      ? `Proceed to DTB Paybill${pricing.total !== null ? ` (KES ${pricing.total.toLocaleString()})` : ''}`
+                      : `Pay with M-Pesa${pricing.total !== null ? ` (KES ${pricing.total.toLocaleString()})` : ''}`}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {/* Active Payment Popup Modal */}
+            {paymentState !== 'idle' && paymentState !== 'submitting' && (
+              <div className="chk-pay-modal-backdrop" role="dialog" aria-modal="true" aria-live="polite" aria-atomic="true">
+                <div className={`chk-pay-modal chk-waiting-card state-${paymentState}`} role="status">
                   {/* DTB Paybill Entry State */}
                   {paymentState === 'dtb_paybill' && (
                     <>
-                      <h3 className="chk-waiting-title">Diamond Trust Bank (DTB) Paybill</h3>
+                      <h3 className="chk-waiting-title">DTB Paybill</h3>
                       <p className="chk-waiting-desc">
-                        {paymentMessage || 'Complete your transfer via M-Pesa Paybill 516600, then enter your confirmation code below.'}
+                        Transfer KES {Number(effectiveDisplayAmount || 0).toLocaleString()} to Paybill 516600, then enter your M-Pesa code below.
                       </p>
                       {activeOrder?.orderNumber && (
                         <p className="chk-waiting-order-ref" style={{ marginBottom: '0.75rem' }}>
@@ -1724,7 +1769,7 @@ function Checkout() {
                           style={{ fontSize: '0.82rem' }}
                           onClick={switchToStk}
                         >
-                          &larr; Switch to instant M-Pesa phone prompt instead
+                          Switch to M-Pesa Express instead
                         </button>
                         <button
                           type="button"
@@ -1737,18 +1782,35 @@ function Checkout() {
                     </>
                   )}
 
-                  {/* 1. Connection lost on Pay request: hide Pay button, never create a second push */}
+                  {/* 1. Connection lost on Pay request */}
                   {paymentState === 'connection_lost' && (
                     <>
                       <div className="chk-waiting-spinner" aria-hidden="true" />
                       <h3 className="chk-waiting-title">Connection problem</h3>
                       <p className="chk-waiting-desc">
-                        Connection problem. Your payment may still be processing. Reconnecting...
+                        We lost connection while checking M-Pesa. Tap Check status if you entered your PIN, or try again.
                       </p>
                       {activeOrder?.orderNumber && (
                         <p className="chk-waiting-order-ref">Order #{activeOrder.orderNumber}</p>
                       )}
-                      <div style={{ marginTop: '0.75rem', textAlign: 'center' }}>
+                      <div className="chk-waiting-actions" style={{ marginTop: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                        {activeOrder && (
+                          <button
+                            type="button"
+                            className="chk-gold-pay-btn"
+                            onClick={() => pollStatusOnce(activeOrder)}
+                          >
+                            Check payment status
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="chk-promo-toggle-link"
+                          style={{ fontSize: '0.84rem' }}
+                          onClick={() => activeOrder ? initiatePaymentForOrder(activeOrder, { isNewClick: true }) : handlePayWithMpesa(null, 'stk')}
+                        >
+                          Try M-Pesa prompt again
+                        </button>
                         <button
                           type="button"
                           className="chk-cancel-payment-btn"
@@ -1760,45 +1822,25 @@ function Checkout() {
                     </>
                   )}
 
-                  {/* 2. Normal waiting state */}
+                  {/* 2. Normal waiting state — simple, clean, non-repetitive */}
                   {paymentState === 'waiting' && (
                     <>
                       <div className="chk-waiting-spinner" aria-hidden="true" />
-                      <h3 className="chk-waiting-title">Check your phone for the M-Pesa prompt</h3>
-                      <p className="chk-waiting-desc" style={{ fontWeight: 700, color: 'var(--chk-text-main)' }}>
-                        Look for a prompt from {businessDisplayName} for KES {Number(effectiveDisplayAmount || 0).toLocaleString()}.
+                      <h3 className="chk-waiting-title">Enter your M-Pesa PIN</h3>
+                      <p className="chk-waiting-desc" style={{ fontWeight: 600, color: 'var(--chk-text-main)', marginBottom: '0.2rem' }}>
+                        Sent to {form.phone.trim() || 'your phone'} · KES {Number(effectiveDisplayAmount || 0).toLocaleString()}
                       </p>
-                      {paymentMessage &&
-                        !paymentMessage.toLowerCase().includes('paybill') &&
-                        !paymentMessage.toLowerCase().includes('confirmation code') &&
-                        !paymentMessage.toLowerCase().includes('transfer') && (
-                          <p className="chk-waiting-desc">{paymentMessage}</p>
-                        )}
-                      {activeOrder?.orderNumber && (
-                        <p className="chk-waiting-order-ref">Order #{activeOrder.orderNumber}</p>
-                      )}
-                      <div style={{ marginTop: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.6rem', alignItems: 'center' }}>
+                      <p className="chk-waiting-order-ref">
+                        {businessDisplayName}{activeOrder?.orderNumber ? ` · #${activeOrder.orderNumber}` : ''}
+                      </p>
+                      <div className="chk-waiting-actions" style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.6rem', alignItems: 'center' }}>
                         <button
                           type="button"
                           className="chk-gold-pay-btn"
-                          style={{ padding: '0.65rem 1rem', fontSize: '0.84rem' }}
                           onClick={() => activeOrder && pollStatusOnce(activeOrder)}
                         >
-                          I entered my PIN — Check payment status
+                          Check payment status
                         </button>
-
-                        <button
-                          type="button"
-                          className="chk-promo-toggle-link"
-                          style={{ fontSize: '0.82rem', color: '#B45309' }}
-                          onClick={() => {
-                            setPaymentMessage('');
-                            setPaymentState('dtb_paybill');
-                          }}
-                        >
-                          Didn't get the prompt? Pay via DTB Paybill (516600) instead &rarr;
-                        </button>
-
                         <button
                           type="button"
                           className="chk-cancel-payment-btn"
@@ -1833,23 +1875,6 @@ function Checkout() {
                         </button>
                         <button
                           type="button"
-                          onClick={switchToDtbPaybill}
-                          style={{
-                            width: '100%',
-                            padding: '0.7rem',
-                            background: '#0F172A',
-                            color: '#FFFFFF',
-                            border: 'none',
-                            borderRadius: '10px',
-                            fontSize: '0.84rem',
-                            fontWeight: 700,
-                            cursor: 'pointer'
-                          }}
-                        >
-                          Pay via DTB Paybill (516600) instead
-                        </button>
-                        <button
-                          type="button"
                           className="chk-cancel-payment-btn"
                           onClick={handleCancelPayment}
                         >
@@ -1863,7 +1888,9 @@ function Checkout() {
                   {paymentState === 'failed' && (
                     <>
                       <h3 className="chk-waiting-title">Payment not completed</h3>
-                      <p className="chk-waiting-desc">{paymentMessage}</p>
+                      <p className="chk-waiting-desc">
+                        {paymentMessage || 'M-Pesa payment was cancelled or declined. No money was deducted.'}
+                      </p>
                       <div className="chk-waiting-actions" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
                         <button
                           type="button"
@@ -1872,23 +1899,6 @@ function Checkout() {
                         >
                           <FaRedo size={12} />
                           <span>Try M-Pesa prompt again</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={switchToDtbPaybill}
-                          style={{
-                            width: '100%',
-                            padding: '0.75rem',
-                            background: '#0F172A',
-                            color: '#FFFFFF',
-                            border: 'none',
-                            borderRadius: '10px',
-                            fontSize: '0.86rem',
-                            fontWeight: 700,
-                            cursor: 'pointer'
-                          }}
-                        >
-                          Pay via DTB Paybill (516600) instead
                         </button>
                         <button
                           type="button"
@@ -1934,61 +1944,99 @@ function Checkout() {
                     </>
                   )}
 
-                  {/* 6. Review state (payment reported or under bank statement review) */}
+                  {/* 6. Review state: DTB Paybill verification ONLY for DTB Paybill orders; honest STK pending state for M-Pesa Express */}
                   {paymentState === 'review' && (
-                    <div className="chk-review-reserved-box" style={{ textAlign: 'left', padding: '0.25rem 0' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.65rem' }}>
-                        <span style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          width: '26px',
-                          height: '26px',
-                          borderRadius: '50%',
-                          background: '#DCFCE7',
-                          color: '#166534',
-                          fontWeight: 800,
-                          fontSize: '0.9rem',
-                          flexShrink: 0
-                        }}>✓</span>
-                        <div>
-                          <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 800, color: '#0F172A' }}>
-                            Order #{activeOrder?.orderNumber} Placed & Reserved
-                          </h3>
-                          <span style={{ fontSize: '0.74rem', color: '#166534', fontWeight: 600 }}>
-                            Payment Under Bank Verification
-                          </span>
-                        </div>
-                      </div>
-
-                      <p style={{ fontSize: '0.82rem', color: '#475569', lineHeight: 1.5, margin: '0 0 0.75rem' }}>
-                        Your freshly roasted coffee is reserved for 12 hours. Our finance team verifies DTB Paybill payments within 15–30 minutes against bank records. You'll receive an official receipt by email as soon as it's confirmed.
-                      </p>
-
-                      <div className="chk-alert-banner warning" style={{ textAlign: 'left', marginTop: '0.25rem', marginBottom: '0.85rem', fontSize: '0.78rem' }}>
-                        <FaExclamationTriangle />
-                        <span>If you already transferred via M-Pesa, please do not pay again.</span>
-                      </div>
-
-                      {/* Immediate Navigation Action for Customer */}
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '0.75rem' }}>
-                        <Link
-                          to={`/track-order/${activeOrder?.orderNumber || activeOrder?.orderId || ''}${activeOrder?.accessToken ? `?token=${encodeURIComponent(activeOrder.accessToken)}` : ''}`}
-                          className="chk-gold-pay-btn"
-                          style={{
-                            display: 'flex',
+                    paymentMethodChoice === 'dtb_paybill' ? (
+                      <div className="chk-review-reserved-box" style={{ textAlign: 'left', padding: '0.25rem 0' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.65rem' }}>
+                          <span style={{
+                            display: 'inline-flex',
                             alignItems: 'center',
                             justifyContent: 'center',
-                            textDecoration: 'none',
-                            padding: '0.8rem 1rem',
+                            width: '26px',
+                            height: '26px',
+                            borderRadius: '50%',
+                            background: '#DCFCE7',
+                            color: '#166534',
+                            fontWeight: 800,
                             fontSize: '0.9rem',
-                            fontWeight: 700
-                          }}
-                        >
-                          Track Order &amp; View Receipt →
-                        </Link>
+                            flexShrink: 0
+                          }}>✓</span>
+                          <div>
+                            <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 800, color: '#0F172A' }}>
+                              Order #{activeOrder?.orderNumber} Placed & Reserved
+                            </h3>
+                            <span style={{ fontSize: '0.74rem', color: '#166534', fontWeight: 600 }}>
+                              Payment Being Verified
+                            </span>
+                          </div>
+                        </div>
+
+                        <p style={{ fontSize: '0.82rem', color: '#475569', lineHeight: 1.5, margin: '0 0 0.75rem' }}>
+                          Your payment is being verified and your order is reserved. You'll receive a receipt by email as soon as it's confirmed.
+                        </p>
+
+                        <div className="chk-alert-banner warning" style={{ textAlign: 'left', marginTop: '0.25rem', marginBottom: '0.85rem', fontSize: '0.78rem' }}>
+                          <FaExclamationTriangle />
+                          <span>If you already transferred via M-Pesa, please do not pay again.</span>
+                        </div>
+
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                          <Link
+                            to={`/track-order/${activeOrder?.orderNumber || activeOrder?.orderId || ''}${activeOrder?.accessToken ? `?token=${encodeURIComponent(activeOrder.accessToken)}` : ''}`}
+                            className="chk-gold-pay-btn"
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              textDecoration: 'none',
+                              padding: '0.8rem 1rem',
+                              fontSize: '0.9rem',
+                              fontWeight: 700
+                            }}
+                          >
+                            Track Order &amp; View Receipt →
+                          </Link>
+                        </div>
                       </div>
-                    </div>
+                    ) : (
+                      <>
+                        <h3 className="chk-waiting-title">M-Pesa confirmation not received</h3>
+                        <p className="chk-waiting-desc">
+                          We have not received confirmation from M-Pesa for this payment yet. If you cancelled the prompt or did not enter your PIN, tap Try M-Pesa prompt again.
+                        </p>
+                        <div className="chk-alert-banner warning" style={{ textAlign: 'left', marginTop: '0.4rem', marginBottom: '0.75rem', fontSize: '0.78rem' }}>
+                          <FaExclamationTriangle />
+                          <span>If you already received an M-Pesa SMS deduction, do not pay again — tap Check payment status.</span>
+                        </div>
+                        <div className="chk-waiting-actions" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                          {activeOrder && (
+                            <button
+                              type="button"
+                              className="chk-gold-pay-btn"
+                              onClick={() => pollStatusOnce(activeOrder)}
+                            >
+                              Check payment status
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="chk-promo-toggle-link"
+                            style={{ fontSize: '0.84rem' }}
+                            onClick={() => activeOrder ? initiatePaymentForOrder(activeOrder, { isNewClick: true }) : handlePayWithMpesa(null, 'stk')}
+                          >
+                            Try M-Pesa prompt again
+                          </button>
+                          <button
+                            type="button"
+                            className="chk-cancel-payment-btn"
+                            onClick={handleCancelPayment}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </>
+                    )
                   )}
 
                   {/* Manual claim fallback only in unknown state */}
@@ -2073,8 +2121,8 @@ function Checkout() {
                     </>
                   )}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             {/* Reassurance under the button, in one short block */}
             <div className="chk-reassurance-block">

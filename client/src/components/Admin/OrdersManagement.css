@@ -321,8 +321,9 @@
 .om-tabs {
   display: flex;
   align-items: center;
-  gap: 0.15rem;
-  padding: 0 1.1rem;
+  gap: 0.25rem;
+  padding: 0 1.15rem;
+  background: var(--bg-card);
   border-bottom: 1px solid var(--border-glass);
   overflow-x: auto;
   scrollbar-width: none;
@@ -334,8 +335,8 @@
   position: relative;
   background: none;
   border: none;
-  padding: 0.9rem 0.85rem;
-  font-size: 0.83rem;
+  padding: 0.85rem 0.75rem;
+  font-size: 0.82rem;
   font-weight: 500;
   font-family: inherit;
   color: var(--text-muted);
@@ -343,7 +344,7 @@
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.4rem;
   transition: color 0.15s ease;
 }
 
@@ -359,8 +360,8 @@
 .om-tab.active::after {
   content: '';
   position: absolute;
-  left: 0.6rem;
-  right: 0.6rem;
+  left: 0.45rem;
+  right: 0.45rem;
   bottom: 0;
   height: 2.5px;
   background: var(--color-primary);
@@ -370,6 +371,7 @@
 .om-tab-count {
   font-size: 0.72rem;
   color: var(--text-muted);
+  opacity: 0.7;
   font-weight: 600;
 }
 
@@ -377,9 +379,10 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.75rem;
-  padding: 0.85rem 1.15rem;
-  background: var(--bg-deep);
+  gap: 0.6rem;
+  padding: 0.7rem 1.15rem;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border-glass);
 }
 
 .om-search {
@@ -400,13 +403,14 @@
 
 .om-search input {
   width: 100%;
+  height: 38px;
   box-sizing: border-box;
-  padding: 0.56rem 2.1rem 0.56rem 2.3rem;
-  border-radius: 9px;
+  padding: 0 2.1rem 0 2.3rem;
+  border-radius: 8px;
   border: 1px solid var(--border-main);
   background: var(--bg-input);
   color: var(--text-main);
-  font-size: 0.84rem;
+  font-size: 0.83rem;
   font-family: inherit;
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
@@ -432,12 +436,13 @@
 }
 
 .om-select {
-  padding: 0.56rem 0.9rem;
-  border-radius: 9px;
+  height: 38px;
+  padding: 0 0.8rem;
+  border-radius: 8px;
   border: 1px solid var(--border-main);
   background: var(--bg-input);
   color: var(--text-main);
-  font-size: 0.83rem;
+  font-size: 0.82rem;
   font-family: inherit;
   outline: none;
   cursor: pointer;
@@ -679,25 +684,29 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 0.75rem;
-  padding: 0.85rem 1.2rem;
+  padding: 0.75rem 1.15rem;
   border-top: 1px solid var(--border-glass);
   background: var(--bg-deep);
-}
-
-.om-footer-controls {
-  display: flex;
-  align-items: center;
-  gap: 0.85rem;
 }
 
 .om-pager {
   display: inline-flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: 0.45rem;
+}
+
+.om-pager .om-icon-btn {
+  width: 34px;
+  height: 34px;
+}
+
+.om-pager-label {
   font-size: 0.8rem;
-  color: var(--text-muted);
+  font-weight: 600;
+  color: var(--text-main);
+  min-width: 44px;
+  text-align: center;
 }
 
 /* ══════════════════════════════════
@@ -1384,6 +1393,90 @@
 }
 
 /* ══════════════════════════════════
+   MOBILE CARD & DRAWER HELPERS
+══════════════════════════════════ */
+.om-filter-selects {
+  display: contents;
+}
+
+.om-drawer-mobile-bar {
+  display: none;
+}
+
+.om-mobile-list {
+  padding: 0.75rem;
+}
+
+.om-m-card {
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.om-m-card.open {
+  border-color: var(--color-primary);
+}
+
+.om-m-id {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.om-m-mid {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.84rem;
+}
+
+.om-m-customer {
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.om-m-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.om-m-item > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.om-m-statuses {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.om-m-chev {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  flex-shrink: 0;
+}
+
+.om-m-full-btn {
+  width: 100%;
+  justify-content: center;
+  min-height: 46px;
+}
+
+/* ══════════════════════════════════
    RESPONSIVE
 ══════════════════════════════════ */
 @media (max-width: 1100px) {
@@ -1394,17 +1487,68 @@
 
 @media (max-width: 680px) {
   .om-kpi-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+  }
+
+  .om-kpi-card {
+    padding: 0.85rem 0.9rem;
+    gap: 0.2rem;
+  }
+
+  .om-kpi-label {
+    font-size: 0.66rem;
+  }
+
+  .om-kpi-value {
+    font-size: 1.3rem;
+  }
+
+  .om-kpi-sub {
+    font-size: 0.72rem;
   }
 
   .om-drawer {
-    width: 100vw;
+    width: 100%;
+    height: 100dvh;
+    border-left: none;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .om-drawer-header {
+    position: sticky;
+    top: 0;
+    z-index: 12;
+    flex-wrap: nowrap;
+    padding: 0.9rem 1rem;
+  }
+
+  .om-drawer-body {
+    overflow: visible;
+    flex: 1 0 auto;
+    padding-bottom: 1.5rem;
   }
 
   .om-next-step-fields,
   .om-form-grid {
     display: flex;
     flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .om-next-step-fields .om-field,
+  .om-next-step-fields input {
+    width: 100%;
+  }
+
+  .om-next-step-head .om-btn-primary {
+    display: none;
+  }
+
+  .om-drawer-mobile-bar {
+    display: flex;
   }
 
   .om-field-tracking {
@@ -1415,10 +1559,7 @@
     grid-template-columns: 1fr;
     gap: 0.1rem;
   }
-}
 
-/* ── Extra Small Screen Anti-Collision Polish ── */
-@media (max-width: 680px) {
   .om-header {
     align-items: flex-start;
   }
@@ -1426,8 +1567,15 @@
   .om-filters-row {
     flex-direction: column;
     align-items: stretch;
-    gap: 0.6rem;
-    padding: 0.85rem;
+    gap: 0.55rem;
+    padding: 0.75rem;
+  }
+
+  .om-filter-selects {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.55rem;
+    width: 100%;
   }
 
   .om-search {
@@ -1438,6 +1586,7 @@
 
   .om-select {
     width: 100%;
+    min-width: 0;
   }
 
   .om-date-range {
@@ -1450,27 +1599,19 @@
   }
 
   .om-table-footer {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0.65rem;
-  }
-
-  .om-footer-controls {
+    flex-direction: row;
+    align-items: center;
     justify-content: space-between;
-    flex-wrap: wrap;
-  }
-
-  .om-drawer-header {
-    flex-wrap: wrap;
-    padding: 1rem 1.1rem;
+    gap: 0.65rem;
+    padding: 0.75rem 1rem;
   }
 
   .om-drawer-progress,
   .om-next-step,
   .om-drawer-tabs,
   .om-drawer-body {
-    padding-left: 1.1rem;
-    padding-right: 1.1rem;
+    padding-left: 1rem;
+    padding-right: 1rem;
   }
 
   .om-step-label {
@@ -1479,10 +1620,6 @@
 
   .om-next-step-head {
     flex-wrap: wrap;
-    gap: 0.65rem;
-  }
-
-  .om-next-step-head .om-btn-primary {
-    width: 100%;
+    gap: 0.5rem;
   }
 }

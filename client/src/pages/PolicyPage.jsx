@@ -81,7 +81,7 @@ You are entitled to a full replacement or refund in the event of:
 
 ## 3. How to Request Resolution
 [!] Please notify our team within 7 calendar days of delivery with your Order ID and photos of the affected product.
-- Email: **support@rerendet.com** or message us directly via our verified WhatsApp concierge.
+- Email: **support@rerendet.com** or message us directly on WhatsApp.
 - Our team will review your request within 24 business hours.
 
 ## 4. Refund Processing Timeline

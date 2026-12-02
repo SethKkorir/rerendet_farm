@@ -381,8 +381,8 @@ const OrdersManagement = () => {
         ))}
       </div>
 
-      {/* Controls Card */}
-      <div className="om-controls-card">
+      {/* Unified Orders Workspace Card */}
+      <section className="om-table-card">
         <nav className="om-tabs" aria-label="Filter by order stage">
           {STATUS_TABS.map(tab => (
             <button
@@ -391,8 +391,8 @@ const OrdersManagement = () => {
               className={`om-tab ${filters.fulfillmentStatus === tab.id ? 'active' : ''}`}
               onClick={() => setStatusTab(tab.id)}
             >
-              {tab.label}
-              {tabCounts[tab.id] > 0 && <span className="om-tab-count">{tabCounts[tab.id]}</span>}
+              <span>{tab.label}</span>
+              {tabCounts[tab.id] > 0 && <span className="om-tab-count am-num">{tabCounts[tab.id]}</span>}
             </button>
           ))}
         </nav>
@@ -413,30 +413,32 @@ const OrdersManagement = () => {
             )}
           </div>
 
-          <select
-            className="om-select"
-            value={filters.paymentStatus}
-            onChange={e => setFilters(p => ({ ...p, paymentStatus: e.target.value, page: 1 }))}
-            aria-label="Payment status"
-          >
-            <option value="all">All payments</option>
-            <option value="paid">Paid</option>
-            <option value="pending">Pending</option>
-            <option value="awaiting_payment">Awaiting payment</option>
-            <option value="partially_paid">Partially paid</option>
-            <option value="failed">Failed</option>
-            <option value="expired">Expired</option>
-            <option value="refunded">Refunded</option>
-          </select>
+          <div className="om-filter-selects">
+            <select
+              className="om-select"
+              value={filters.paymentStatus}
+              onChange={e => setFilters(p => ({ ...p, paymentStatus: e.target.value, page: 1 }))}
+              aria-label="Payment status"
+            >
+              <option value="all">All payments</option>
+              <option value="paid">Paid</option>
+              <option value="pending">Pending</option>
+              <option value="awaiting_payment">Awaiting payment</option>
+              <option value="partially_paid">Partially paid</option>
+              <option value="failed">Failed</option>
+              <option value="expired">Expired</option>
+              <option value="refunded">Refunded</option>
+            </select>
 
-          <select
-            className="om-select"
-            value={datePreset}
-            onChange={e => handleDatePreset(e.target.value)}
-            aria-label="Date range"
-          >
-            {DATE_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
-          </select>
+            <select
+              className="om-select"
+              value={datePreset}
+              onChange={e => handleDatePreset(e.target.value)}
+              aria-label="Date range"
+            >
+              {DATE_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+            </select>
+          </div>
 
           {datePreset === 'custom' && (
             <div className="om-date-range">
@@ -460,10 +462,7 @@ const OrdersManagement = () => {
             <button type="button" className="om-link-btn" onClick={clearFilters}>Reset</button>
           )}
         </div>
-      </div>
 
-      {/* Table Card */}
-      <section className="om-table-card">
         {loading ? (
           <div className="om-loading">
             <div className="om-spinner" />
@@ -471,7 +470,7 @@ const OrdersManagement = () => {
           </div>
         ) : (
           <>
-            <div className="om-table-wrap">
+            <div className="om-table-wrap am-desktop-table-only">
               <table className="om-table">
                 <thead>
                   <tr>
@@ -579,45 +578,94 @@ const OrdersManagement = () => {
               </table>
             </div>
 
-            <footer className="om-table-footer">
-              <span className="om-muted">
-                Showing {orders.length} of {(pagination.total || orders.length).toLocaleString()} orders
-              </span>
-              <div className="om-footer-controls">
-                <select
-                  className="om-select om-select-sm"
-                  value={filters.limit}
-                  onChange={e => setFilters(p => ({ ...p, limit: Number(e.target.value), page: 1 }))}
-                  aria-label="Orders per page"
-                >
-                  <option value={15}>15 / page</option>
-                  <option value={25}>25 / page</option>
-                  <option value={50}>50 / page</option>
-                  <option value={100}>100 / page</option>
-                </select>
-                {pagination.pages > 1 && (
+            {/* Mobile Card List (<640px) */}
+            <div className="am-mobile-list om-mobile-list">
+              {orders.length === 0 ? (
+                <div className="om-empty">
+                  <FaBoxOpen className="om-empty-icon" />
+                  <h3>No orders found</h3>
+                  <p>{searchTerm ? `No results for "${searchTerm}".` : 'Try "All time" or adjust your filters.'}</p>
+                  {hasActiveFilters && (
+                    <button type="button" className="om-btn om-btn-ghost" onClick={clearFilters}>Reset filters</button>
+                  )}
+                </div>
+              ) : orders.map(order => {
+                const items = order.items || [];
+                const first = items[0];
+                const location = [getTown(order), getCounty(order)].filter(Boolean).join(', ');
+                return (
+                  <button
+                    key={order._id}
+                    type="button"
+                    className={`am-mobile-card om-m-card ${selectedOrder?._id === order._id ? 'open' : ''}`}
+                    onClick={() => setSelectedOrder(order)}
+                  >
+                    <div className="am-card-top">
+                      <div className="om-m-id">
+                        <span className="om-strong om-mono">#{order.orderNumber}</span>
+                        <span className="om-muted">{formatDate(order.createdAt)} · {formatTime(order.createdAt)}</span>
+                      </div>
+                      <span className="om-strong am-num">{kes(order.total)}</span>
+                    </div>
+                    <div className="om-m-mid">
+                      <span className="om-m-customer">{getCustomerName(order)}</span>
+                      {location && <span className="om-muted">{location}</span>}
+                    </div>
+                    {first && (
+                      <div className="om-m-item">
+                        <span>{first.quantity || first.qty || 1}× {first.name}</span>
+                        {items.length > 1 && <span className="om-muted">+{items.length - 1} more</span>}
+                      </div>
+                    )}
+                    <div className="am-card-bottom">
+                      <div className="om-m-statuses">
+                        <PaymentStatus status={order.paymentStatus} />
+                        <FulfillmentStatus status={order.fulfillmentStatus} />
+                      </div>
+                      <FaChevronRight className="om-m-chev" />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {(() => {
+              const totalOrders = pagination.total || orders.length;
+              const rangeStart = totalOrders === 0 ? 0 : (filters.page - 1) * 25 + 1;
+              const rangeEnd = Math.min(filters.page * 25, totalOrders);
+              const totalPages = Math.max(1, pagination.pages || Math.ceil(totalOrders / 25));
+
+              return (
+                <footer className="om-table-footer">
+                  <span className="om-muted am-num">
+                    {totalOrders === 0
+                      ? '0 orders'
+                      : `Showing ${rangeStart}–${rangeEnd} of ${totalOrders.toLocaleString()}`}
+                  </span>
                   <div className="om-pager">
                     <button
+                      type="button"
                       className="om-icon-btn"
-                      disabled={filters.page === 1}
+                      disabled={filters.page <= 1}
                       onClick={() => setFilters(p => ({ ...p, page: p.page - 1 }))}
                       aria-label="Previous page"
                     >
                       <FaChevronLeft />
                     </button>
-                    <span>Page {filters.page} of {pagination.pages}</span>
+                    <span className="om-pager-label am-num">{filters.page} / {totalPages}</span>
                     <button
+                      type="button"
                       className="om-icon-btn"
-                      disabled={filters.page === pagination.pages}
+                      disabled={filters.page >= totalPages}
                       onClick={() => setFilters(p => ({ ...p, page: p.page + 1 }))}
                       aria-label="Next page"
                     >
                       <FaChevronRight />
                     </button>
                   </div>
-                )}
-              </div>
-            </footer>
+                </footer>
+              );
+            })()}
           </>
         )}
       </section>
@@ -1382,6 +1430,30 @@ const OrderDrawer = ({ order, onClose, onUpdate, onManualOverride, onConfirmPaym
             </div>
           )}
         </div>
+
+        {/* Mobile Sticky Thumb-Zone Action Bar */}
+        {showAdvance && (
+          <div className="am-sticky-bar om-drawer-mobile-bar">
+            {advanceBlocked ? (
+              <button
+                type="button"
+                className="om-btn om-btn-primary om-m-full-btn"
+                onClick={() => setActiveTab('payment')}
+              >
+                Confirm payment first
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="om-btn om-btn-primary om-m-full-btn"
+                disabled={advancing || (needsTrackingNumber && !hasValidTrackingNumber)}
+                onClick={advanceOrder}
+              >
+                {advancing ? 'Updating…' : nextStage.buttonLabel} <FaArrowRight />
+              </button>
+            )}
+          </div>
+        )}
       </motion.aside>
     </>
   );
