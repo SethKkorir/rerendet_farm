@@ -516,10 +516,12 @@ export const processMpesaPayment = asyncHandler(async (req, res) => {
 
   const configuration = getMpesaConfiguration();
   if (!configuration.configured) {
+    console.error('❌ [M-Pesa] Configuration incomplete — missing:', configuration.missing.join(', '));
     await releasePhonePromptGuard(formattedPhone, String(order._id));
     await releaseOrderPayLock(String(order._id));
     return res.status(503).json({
       success: false,
+      code: 'MPESA_NOT_CONFIGURED',
       message: 'M-Pesa payments are temporarily unavailable. Please choose another payment method or contact support.'
     });
   }

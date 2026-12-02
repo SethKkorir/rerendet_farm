@@ -1,20 +1,47 @@
 import axios from 'axios';
 import { formatMpesaPhoneNumber } from '../utils/mpesaUtils.js';
 
+const cleanEnv = (val) => {
+  if (typeof val !== 'string') return '';
+  return val.trim().replace(/^["']+|["']+$/g, '').trim();
+};
+
+const resolveMpesaEnvironment = () => {
+  const raw = cleanEnv(process.env.MPESA_ENVIRONMENT || process.env.MPESA_ENV).toLowerCase();
+  if (raw === 'production' || raw === 'prod' || raw === 'live') return 'production';
+  if (raw === 'sandbox' || raw === 'test' || raw === 'dev') return 'sandbox';
+  return '';
+};
+
+const resolveMpesaCallbackUrl = () => {
+  const explicit = cleanEnv(process.env.MPESA_CALLBACK_URL || process.env.MPESA_CALLBACK);
+  if (explicit) return explicit;
+  const prodHost = cleanEnv(process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL);
+  if (prodHost) {
+    const base = prodHost.startsWith('http') ? prodHost : `https://${prodHost}`;
+    return `${base.replace(/\/+$/, '')}/api/webhooks/mpesa`;
+  }
+  const fallbackBase = cleanEnv(process.env.BASE_URL || process.env.FRONTEND_URL);
+  if (fallbackBase && /^https?:\/\//i.test(fallbackBase)) {
+    return `${fallbackBase.replace(/\/+$/, '')}/api/webhooks/mpesa`;
+  }
+  return '';
+};
+
 const getMpesaConfig = () => ({
-  consumerKey: process.env.MPESA_CONSUMER_KEY?.trim(),
-  consumerSecret: process.env.MPESA_CONSUMER_SECRET?.trim(),
-  shortCode: process.env.MPESA_SHORTCODE?.trim(),
-  tillNumber: process.env.MPESA_TILL_NUMBER?.trim(),
-  storeNumber: process.env.MPESA_STORE_NUMBER?.trim(),
-  passkey: process.env.MPESA_PASSKEY?.trim(),
-  environment: (process.env.MPESA_ENVIRONMENT || '').trim().toLowerCase(),
-  callbackUrl: process.env.MPESA_CALLBACK_URL?.trim(),
-  businessDisplayName: (process.env.MPESA_BUSINESS_DISPLAY_NAME || 'Rerendet Farm').trim()
+  consumerKey: cleanEnv(process.env.MPESA_CONSUMER_KEY),
+  consumerSecret: cleanEnv(process.env.MPESA_CONSUMER_SECRET),
+  shortCode: cleanEnv(process.env.MPESA_SHORTCODE || process.env.MPESA_BUSINESS_SHORTCODE || process.env.MPESA_PAYBILL),
+  tillNumber: cleanEnv(process.env.MPESA_TILL_NUMBER),
+  storeNumber: cleanEnv(process.env.MPESA_STORE_NUMBER),
+  passkey: cleanEnv(process.env.MPESA_PASSKEY),
+  environment: resolveMpesaEnvironment(),
+  callbackUrl: resolveMpesaCallbackUrl(),
+  businessDisplayName: cleanEnv(process.env.MPESA_BUSINESS_DISPLAY_NAME) || 'Rerendet Farm'
 });
 
 export const getMpesaBusinessDisplayName = () => (
-  (process.env.MPESA_BUSINESS_DISPLAY_NAME || 'Rerendet Farm').trim()
+  cleanEnv(process.env.MPESA_BUSINESS_DISPLAY_NAME) || 'Rerendet Farm'
 );
 
 export const getMpesaConfiguration = () => {
