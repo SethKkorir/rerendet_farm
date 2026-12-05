@@ -1044,3 +1044,16 @@
     margin: 0 !important;
   }
 }
+
+.oc-mpesa-code-input,
+[data-theme="dark"] .oc-mpesa-code-input {
+  background: #ffffff !important;
+  color: #111827 !important;
+  -webkit-text-fill-color: #111827;
+  caret-color: #111827;
+}
+
+.oc-mpesa-code-input::placeholder {
+  color: #6b7280 !important;
+  opacity: 1;
+}

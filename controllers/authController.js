@@ -2098,6 +2098,7 @@ const getCurrentUser = asyncHandler(async (req, res) => {
       address: user.shippingInfo.address || '',
       city: user.shippingInfo.city || '',
       county: user.shippingInfo.county || '',
+      subCounty: user.shippingInfo.subCounty || '',
       town: user.shippingInfo.town || '',
       zip: user.shippingInfo.zip || user.shippingInfo.postalCode || '',
       country: user.shippingInfo.country || 'Kenya',
@@ -3778,6 +3779,7 @@ const syncDefaultShippingInfo = (user) => {
       address: defaultAddr.address || '',
       city: defaultAddr.city || '',
       county: defaultAddr.county || '',
+      subCounty: defaultAddr.subCounty || '',
       town: defaultAddr.town || '',
       zip: defaultAddr.zip || '',
       country: defaultAddr.country || 'Kenya',
@@ -3807,6 +3809,7 @@ const getUserAddresses = asyncHandler(async (req, res) => {
       address: user.shippingInfo.address || '',
       city: user.shippingInfo.city || '',
       county: user.shippingInfo.county || '',
+      subCounty: user.shippingInfo.subCounty || '',
       town: user.shippingInfo.town || '',
       zip: user.shippingInfo.zip || user.shippingInfo.postalCode || '',
       country: user.shippingInfo.country || 'Kenya',
@@ -3842,6 +3845,7 @@ const addAddress = asyncHandler(async (req, res) => {
     address,
     city,
     county,
+    subCounty,
     town,
     zip,
     country,
@@ -3849,7 +3853,13 @@ const addAddress = asyncHandler(async (req, res) => {
     isDefault
   } = req.body;
 
-  if (!address || !address.trim()) {
+  const isKenyaAddress = !country || String(country).trim().toLowerCase() === 'kenya';
+  if (isKenyaAddress) {
+    if (!county || !county.trim() || !town || !town.trim()) {
+      res.status(400);
+      throw new Error('County and town are required');
+    }
+  } else if (!address || !address.trim()) {
     res.status(400);
     throw new Error('Street address is required');
   }
@@ -3864,9 +3874,10 @@ const addAddress = asyncHandler(async (req, res) => {
     label: label?.trim() || 'Home',
     recipientName: recipientName?.trim() || `${user.firstName || ''} ${user.lastName || ''}`.trim(),
     phone: phone?.trim() || user.phone || '',
-    address: address.trim(),
+    address: address?.trim() || '',
     city: city?.trim() || '',
     county: county?.trim() || '',
+    subCounty: subCounty?.trim() || '',
     town: town?.trim() || '',
     zip: zip?.trim() || '',
     country: country?.trim() || 'Kenya',
@@ -3910,6 +3921,7 @@ const updateAddress = asyncHandler(async (req, res) => {
     address,
     city,
     county,
+    subCounty,
     town,
     zip,
     country,
@@ -3928,6 +3940,7 @@ const updateAddress = asyncHandler(async (req, res) => {
   if (address !== undefined) addr.address = address.trim();
   if (city !== undefined) addr.city = city.trim();
   if (county !== undefined) addr.county = county.trim();
+  if (subCounty !== undefined) addr.subCounty = subCounty.trim();
   if (town !== undefined) addr.town = town.trim();
   if (zip !== undefined) addr.zip = zip.trim();
   if (country !== undefined) addr.country = country.trim();

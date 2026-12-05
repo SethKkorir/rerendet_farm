@@ -14,7 +14,12 @@ import {
   FaBuilding,
   FaStar
 } from 'react-icons/fa';
-import { KENYA_LOCATIONS } from '../../utils/kenyaLocations';
+import {
+  KENYA_LOCATIONS,
+  fetchKenyaLocations,
+  getSubCountiesForCounty,
+  getGroupedTownsForSubCounty
+} from '../../utils/kenyaLocations';
 import { COUNTRY_OBJECTS, fetchGlobalCountries, getDialCode, getFlag } from '../../utils/countryList';
 import {
   getUserAddresses,
@@ -33,6 +38,7 @@ const emptyForm = (user) => ({
   address: '',
   city: '',
   county: '',
+  subCounty: '',
   town: '',
   country: 'Kenya',
   landmark: '',
@@ -49,10 +55,28 @@ const AddressesTab = () => {
   const [deletingId, setDeletingId] = useState(null);
 
   const [formData, setFormData] = useState(() => emptyForm(user));
+  const [kenyaLocations, setKenyaLocations] = useState(KENYA_LOCATIONS);
+  const [kenyaHierarchy, setKenyaHierarchy] = useState({});
+  const [availableSubCounties, setAvailableSubCounties] = useState([]);
   const [availableTowns, setAvailableTowns] = useState([]);
+  const [otherCountyTowns, setOtherCountyTowns] = useState([]);
   const [allCountries, setAllCountries] = useState(COUNTRY_OBJECTS);
   const [subdivisions, setSubdivisions] = useState(Object.keys(KENYA_LOCATIONS).sort());
   const [subdivisionType, setSubdivisionType] = useState('County');
+
+  useEffect(() => {
+    let mounted = true;
+    fetchKenyaLocations().then(({ locations, hierarchy }) => {
+      if (!mounted) return;
+      if (locations && Object.keys(locations).length > 0) {
+        setKenyaLocations(locations);
+      }
+      if (hierarchy && Object.keys(hierarchy).length > 0) {
+        setKenyaHierarchy(hierarchy);
+      }
+    });
+    return () => { mounted = false; };
+  }, []);
 
   // Keep addresses in sync with context user
   useEffect(() => {
@@ -90,7 +114,7 @@ const AddressesTab = () => {
   useEffect(() => {
     const countryName = formData.country || 'Kenya';
     if (countryName.toLowerCase() === 'kenya') {
-      setSubdivisions(Object.keys(KENYA_LOCATIONS).sort());
+      setSubdivisions(Object.keys(kenyaLocations).sort());
       setSubdivisionType('County');
     } else {
       const match = allCountries.find(c => {
@@ -120,16 +144,27 @@ const AddressesTab = () => {
         setSubdivisionType('State / Province / County');
       }
     }
-  }, [formData.country, allCountries]);
+  }, [formData.country, allCountries, kenyaLocations]);
 
-  // Sync available towns based on county
+  // Sync available sub-counties and towns based on county & sub-county
   useEffect(() => {
     if (formData.country === 'Kenya' && formData.county) {
-      setAvailableTowns(KENYA_LOCATIONS[formData.county] || []);
+      const subs = getSubCountiesForCounty(kenyaHierarchy, formData.county);
+      setAvailableSubCounties(subs);
+      if (subs.length > 0 && !formData.subCounty) {
+        setAvailableTowns([]);
+        setOtherCountyTowns([]);
+      } else {
+        const grouped = getGroupedTownsForSubCounty(kenyaHierarchy, kenyaLocations, formData.county, formData.subCounty);
+        setAvailableTowns(grouped.primaryTowns);
+        setOtherCountyTowns(grouped.otherCountyTowns);
+      }
     } else {
+      setAvailableSubCounties([]);
       setAvailableTowns([]);
+      setOtherCountyTowns([]);
     }
-  }, [formData.county, formData.country]);
+  }, [formData.county, formData.subCounty, formData.country, kenyaHierarchy, kenyaLocations]);
 
   const handleOpenAdd = () => {
     setEditingAddressId(null);
@@ -149,6 +184,7 @@ const AddressesTab = () => {
       address: addr.address || '',
       city: addr.city || '',
       county: addr.county || '',
+      subCounty: addr.subCounty || '',
       town: addr.town || '',
       country: addr.country || 'Kenya',
       landmark: addr.landmark || '',
@@ -170,6 +206,7 @@ const AddressesTab = () => {
       const updated = { ...prev, [name]: val };
       if (name === 'country') {
         updated.county = '';
+        updated.subCounty = '';
         updated.town = '';
         updated.city = '';
         const dial = getDialCode(value);
@@ -177,6 +214,9 @@ const AddressesTab = () => {
           updated.phone = `${dial} `;
         }
       } else if (name === 'county') {
+        updated.subCounty = '';
+        updated.town = '';
+      } else if (name === 'subCounty') {
         updated.town = '';
       }
       return updated;
@@ -185,17 +225,20 @@ const AddressesTab = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!formData.address.trim()) {
-      showError?.('Please enter your street / building address');
-      return;
-    }
-    if (formData.country === 'Kenya' && (!formData.county || !formData.town)) {
-      showError?.('Please select your County and Area / Town');
-      return;
-    }
-    if (formData.country !== 'Kenya' && !formData.city?.trim()) {
-      showError?.('Please enter your City / Town');
-      return;
+    if (formData.country === 'Kenya') {
+      if (!formData.county || (availableSubCounties.length > 0 && !formData.subCounty) || !formData.town) {
+        showError?.('Please select your County, Sub-County, and Town');
+        return;
+      }
+    } else {
+      if (!formData.address.trim()) {
+        showError?.('Please enter your street / building address');
+        return;
+      }
+      if (!formData.city?.trim()) {
+        showError?.('Please enter your City / Town');
+        return;
+      }
     }
 
     setSaving(true);
@@ -413,7 +456,7 @@ const AddressesTab = () => {
                       required
                     >
                       <option value="">Select County</option>
-                      {Object.keys(KENYA_LOCATIONS).sort().map(county => (
+                      {Object.keys(kenyaLocations).sort().map(county => (
                         <option key={county} value={county}>{county}</option>
                       ))}
                     </select>
@@ -421,7 +464,27 @@ const AddressesTab = () => {
 
                   <div className="form-group" style={{ margin: 0 }}>
                     <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--cust-text)', marginBottom: '0.35rem' }}>
-                      Area / Town *
+                      Sub-County *
+                    </label>
+                    <select
+                      name="subCounty"
+                      value={formData.subCounty}
+                      onChange={handleChange}
+                      className="ord-search-minimal-input"
+                      style={{ borderRadius: '10px', padding: '0.65rem 1rem' }}
+                      required={availableSubCounties.length > 0}
+                      disabled={!formData.county || availableSubCounties.length === 0}
+                    >
+                      <option value="">{formData.county ? 'Select Sub-County' : 'Select County First'}</option>
+                      {availableSubCounties.map(sc => (
+                        <option key={sc} value={sc}>{sc}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="form-group" style={{ margin: 0 }}>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--cust-text)', marginBottom: '0.35rem' }}>
+                      Town *
                     </label>
                     <select
                       name="town"
@@ -430,12 +493,31 @@ const AddressesTab = () => {
                       className="ord-search-minimal-input"
                       style={{ borderRadius: '10px', padding: '0.65rem 1rem' }}
                       required
-                      disabled={!formData.county}
+                      disabled={!formData.county || (availableSubCounties.length > 0 && !formData.subCounty)}
                     >
-                      <option value="">{formData.county ? 'Select Area / Town' : 'Select County First'}</option>
-                      {availableTowns.map(t => (
-                        <option key={t} value={t}>{t}</option>
-                      ))}
+                      <option value="">
+                        {!formData.county
+                          ? 'Select County First'
+                          : (availableSubCounties.length > 0 && !formData.subCounty ? 'Select Sub-County First' : 'Select Town')}
+                      </option>
+                      {otherCountyTowns.length > 0 && formData.subCounty ? (
+                        <>
+                          <optgroup label={`${formData.subCounty} Towns & Areas`}>
+                            {availableTowns.map(t => (
+                              <option key={t} value={t}>{t}</option>
+                            ))}
+                          </optgroup>
+                          <optgroup label={`More Towns in ${formData.county}`}>
+                            {otherCountyTowns.map(t => (
+                              <option key={`other-${t}`} value={t}>{t}</option>
+                            ))}
+                          </optgroup>
+                        </>
+                      ) : (
+                        availableTowns.map(t => (
+                          <option key={t} value={t}>{t}</option>
+                        ))
+                      )}
                     </select>
                   </div>
                 </>
@@ -495,17 +577,17 @@ const AddressesTab = () => {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1.25rem' }}>
               <div className="form-group" style={{ margin: 0 }}>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--cust-text)', marginBottom: '0.35rem' }}>
-                  Specific Address (Building, Flat, Road) *
+                  {formData.country === 'Kenya' ? 'Specific Location (Optional)' : 'Specific Address (Building, Flat, Road) *'}
                 </label>
                 <input
                   type="text"
                   name="address"
                   value={formData.address}
                   onChange={handleChange}
-                  placeholder="e.g. Highland Court, Flat 4B, Karen Road"
+                  placeholder="e.g. Highland Court, Flat 4B, Karen Road (optional)"
                   className="ord-search-minimal-input"
                   style={{ borderRadius: '10px', padding: '0.65rem 1rem' }}
-                  required
+                  required={formData.country !== 'Kenya'}
                 />
               </div>
 
@@ -649,10 +731,10 @@ const AddressesTab = () => {
 
                   {/* Address Lines */}
                   <div style={{ color: '#665548', fontSize: '0.92rem', lineHeight: 1.6, marginBottom: '1.25rem' }}>
-                    <p style={{ margin: 0 }}>{addr.address}</p>
+                    {addr.address && <p style={{ margin: 0 }}>{addr.address}</p>}
                     <p style={{ margin: 0 }}>
                       {addr.country === 'Kenya'
-                        ? `${addr.town ? addr.town + ', ' : ''}${addr.county ? addr.county : ''}`
+                        ? [addr.town, addr.subCounty, addr.county].filter(Boolean).join(', ')
                         : `${addr.city ? addr.city + ', ' : ''}${addr.county ? addr.county + ' ' : ''}${addr.zip ? '(' + addr.zip + ')' : ''}`}
                     </p>
                     <p style={{ margin: 0 }}>{addr.country || 'Kenya'}</p>

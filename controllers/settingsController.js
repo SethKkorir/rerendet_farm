@@ -93,14 +93,32 @@ const updateSettings = asyncHandler(async (req, res) => {
     if (Array.isArray(updatePayload.countyShipping) && updatePayload.countyShipping.length > 0) {
       try {
         const DeliveryZone = (await import('../models/DeliveryZone.js')).default;
-        const bulkOps = updatePayload.countyShipping.map((item) => ({
-          updateOne: {
-            filter: { county: item.county, area: null },
-            update: { $set: { fee: Number(item.price) || 0, isActive: true } },
-            upsert: true
+        const bulkOps = [];
+        for (const item of updatePayload.countyShipping) {
+          bulkOps.push({
+            updateOne: {
+              filter: { county: item.county, area: null },
+              update: { $set: { fee: Number(item.price) || 0, isActive: true } },
+              upsert: true
+            }
+          });
+          if (Array.isArray(item.overrides)) {
+            for (const ov of item.overrides) {
+              const areaName = String(ov?.town || '').trim();
+              if (!areaName) continue;
+              bulkOps.push({
+                updateOne: {
+                  filter: { county: item.county, area: areaName },
+                  update: { $set: { fee: Number(ov.price) || 0, isActive: true } },
+                  upsert: true
+                }
+              });
+            }
           }
-        }));
-        await DeliveryZone.bulkWrite(bulkOps, { ordered: false });
+        }
+        if (bulkOps.length > 0) {
+          await DeliveryZone.bulkWrite(bulkOps, { ordered: false });
+        }
       } catch (zoneErr) {
         console.warn('Could not sync DeliveryZone with countyShipping:', zoneErr.message);
       }

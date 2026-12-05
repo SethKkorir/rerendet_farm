@@ -1377,8 +1377,8 @@
 }
 
 [data-theme='dark'] .mk-testimonial-card {
-    background: #15100B;
-    border-color: rgba(255, 255, 255, 0.1);
+    background: var(--bg-card);
+    border-color: var(--border-light);
 }
 
 .mk-testimonial-card:hover {
@@ -1483,7 +1483,7 @@
 }
 
 [data-theme='dark'] .mk-tm-body {
-    color: #E8DCCF;
+    color: var(--text-muted);
 }
 
 .mk-tm-footer {
@@ -1527,7 +1527,7 @@
 }
 
 [data-theme='dark'] .mk-tm-author-name {
-    color: #FAF7F2;
+    color: var(--text-main);
 }
 
 .mk-tm-author-role {
@@ -1560,9 +1560,9 @@
 }
 
 [data-theme='dark'] .mk-tm-action-btn {
-    background: #1E202A;
-    border-color: rgba(255, 255, 255, 0.1);
-    color: #FAF7F2;
+    background: var(--bg-surface);
+    border-color: var(--border-light);
+    color: var(--text-main);
 }
 
 .mk-tm-action-btn.edit:hover {
@@ -1646,9 +1646,9 @@
 }
 
 [data-theme='dark'] .mk-modal-dialog {
-    background: #18120E;
-    border-color: rgba(255, 255, 255, 0.1);
-    color: #FAF7F2;
+    background: var(--bg-surface);
+    border-color: var(--border-main);
+    color: var(--text-main);
 }
 
 .mk-modal-header {
@@ -1661,7 +1661,7 @@
 }
 
 [data-theme='dark'] .mk-modal-header {
-    border-bottom-color: rgba(255, 255, 255, 0.1);
+    border-bottom-color: var(--border-light);
 }
 
 .mk-modal-title {
@@ -1741,9 +1741,9 @@
 
 [data-theme='dark'] .mk-field input,
 [data-theme='dark'] .mk-field textarea {
-    background: #15161D;
-    border-color: rgba(255, 255, 255, 0.1);
-    color: #FAF7F2;
+    background: var(--bg-input);
+    border-color: var(--border-main);
+    color: var(--text-main);
 }
 
 .mk-field input:focus,
@@ -1774,9 +1774,9 @@
 }
 
 [data-theme='dark'] .mk-role-chip {
-    background: #1E202A;
-    border-color: rgba(255, 255, 255, 0.1);
-    color: #A1A1AA;
+    background: var(--bg-card);
+    border-color: var(--border-light);
+    color: var(--text-dim);
 }
 
 .mk-role-chip:hover {
@@ -1871,7 +1871,7 @@
 }
 
 [data-theme='dark'] .mk-live-tm-preview {
-    background: #140E0A;
+    background: var(--bg-deep);
 }
 
 .mk-preview-stars {
@@ -1927,7 +1927,7 @@
 }
 
 [data-theme='dark'] .mk-modal-footer {
-    border-top-color: rgba(255, 255, 255, 0.1);
+    border-top-color: var(--border-light);
 }
 
 .mk-btn-primary {

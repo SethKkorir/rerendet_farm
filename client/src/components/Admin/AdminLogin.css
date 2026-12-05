@@ -426,3 +426,94 @@
     font-size: 1.45rem;
   }
 }
+
+/* ── Dark Mode (Website Obsidian & Champagne Gold) ── */
+[data-theme='dark'] .adl-page {
+  background-color: var(--bg-home);
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(212, 163, 89, 0.12) 0%, transparent 60%),
+    radial-gradient(circle at 90% 90%, rgba(212, 163, 89, 0.06) 0%, transparent 50%);
+}
+
+[data-theme='dark'] .adl-card {
+  background: var(--bg-surface);
+  border-color: var(--border-main);
+  box-shadow: var(--shadow-premium);
+}
+
+[data-theme='dark'] .adl-icon-btn,
+[data-theme='dark'] .adl-store-link {
+  background: var(--bg-card);
+  border-color: var(--border-light);
+  color: var(--text-muted);
+}
+
+[data-theme='dark'] .adl-icon-btn:hover,
+[data-theme='dark'] .adl-store-link:hover {
+  background: var(--bg-card);
+  color: var(--text-main);
+  border-color: var(--border-strong);
+}
+
+[data-theme='dark'] .adl-badge {
+  color: var(--text-gold);
+  background: rgba(212, 163, 89, 0.14);
+  border-color: var(--border-strong);
+}
+
+[data-theme='dark'] .adl-title,
+[data-theme='dark'] .adl-label {
+  color: var(--text-main);
+}
+
+[data-theme='dark'] .adl-subtitle,
+[data-theme='dark'] .adl-footer {
+  color: var(--text-muted);
+  border-top-color: var(--border-light);
+}
+
+[data-theme='dark'] .adl-input {
+  background: var(--bg-input);
+  border-color: var(--border-main);
+  color: var(--text-main);
+}
+
+[data-theme='dark'] .adl-input::placeholder {
+  color: var(--text-dim);
+}
+
+[data-theme='dark'] .adl-input:focus {
+  background: var(--bg-input);
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(212, 163, 89, 0.2);
+}
+
+[data-theme='dark'] .adl-input--otp {
+  background: var(--bg-input);
+  color: var(--text-main);
+  border-color: var(--color-primary);
+}
+
+[data-theme='dark'] .adl-input-icon,
+[data-theme='dark'] .adl-eye-btn {
+  color: var(--text-dim);
+}
+
+[data-theme='dark'] .adl-eye-btn:hover {
+  color: var(--text-main) !important;
+}
+
+[data-theme='dark'] .adl-error {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}
+
+[data-theme='dark'] .adl-destroyed-message {
+  background: rgba(212, 163, 89, 0.1);
+  border-color: var(--border-strong);
+}
+
+[data-theme='dark'] .adl-destroyed-message p {
+  color: var(--text-gold);
+}

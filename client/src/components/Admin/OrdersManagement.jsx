@@ -80,6 +80,7 @@ const getCustomerName = (order, fallback = 'Customer') =>
 const getCustomerPhone = (order) => order.contact?.phone || order.shippingAddress?.phone || order.user?.phone || '';
 const getCustomerEmail = (order) => order.user?.email || order.contact?.email || order.shippingAddress?.email || '';
 const getTown = (order) => order.shipping?.town || order.shippingAddress?.town || order.shippingAddress?.city || '';
+const getSubCounty = (order) => order.shipping?.subCounty || order.shippingAddress?.subCounty || '';
 const getCounty = (order) => order.shipping?.county || order.shippingAddress?.county || '';
 const getAddress = (order) => order.shipping?.address || order.shippingAddress?.address || order.shippingAddress?.landmark || '';
 
@@ -996,7 +997,7 @@ const OrderDrawer = ({ order, onClose, onUpdate, onManualOverride, onConfirmPaym
                   <div><dt>Name</dt><dd>{getCustomerName(order, 'Guest customer')}</dd></div>
                   <div><dt>Phone</dt><dd>{customerPhone ? <a href={`tel:${customerPhone}`}>{customerPhone}</a> : '—'}</dd></div>
                   <div><dt>Email</dt><dd>{customerEmail ? <a href={`mailto:${customerEmail}`}>{customerEmail}</a> : '—'}</dd></div>
-                  <div><dt>Address</dt><dd>{[getAddress(order), getTown(order), getCounty(order)].filter(Boolean).join(', ') || '—'}</dd></div>
+                  <div><dt>Address</dt><dd>{[getAddress(order), getTown(order), getSubCounty(order), getCounty(order)].filter(Boolean).join(', ') || '—'}</dd></div>
                 </dl>
               </section>
 

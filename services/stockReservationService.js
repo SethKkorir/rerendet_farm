@@ -55,7 +55,6 @@ export const extendReservationForReport = async (order, { now = new Date(), note
   order.reservationExpiresAt = new Date(targetExpiryMs);
   order.paymentExpiresAt = order.reservationExpiresAt;
   order.paymentGraceExpiresAt = order.reservationExpiresAt;
-  order.expiresAt = order.reservationExpiresAt;
   order.reservationExtended = true;
   order.reservationExtendedAt = now;
 

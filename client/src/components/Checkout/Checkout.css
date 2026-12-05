@@ -1874,11 +1874,12 @@
   margin-bottom: 1.15rem;
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .chk-two-col-fields {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1rem;
 }
 
@@ -2399,4 +2400,22 @@
   .chk-payment-method-grid {
     grid-template-columns: 1fr;
   }
+}
+
+.chk-dtb-code-input,
+[data-theme="dark"] .chk-dtb-code-input {
+  background: #ffffff !important;
+  color: #0f172a !important;
+  -webkit-text-fill-color: #0f172a;
+  caret-color: #0f172a;
+}
+
+.chk-dtb-code-input::placeholder {
+  color: #64748b !important;
+  opacity: 1;
+}
+
+.chk-dtb-code-input:focus {
+  border-color: #d97706 !important;
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.16);
 }

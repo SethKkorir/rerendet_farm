@@ -266,11 +266,18 @@ const settingsSchema = new mongoose.Schema({
     }
   },
 
-  // County-level shipping prices
+  // County-level shipping prices (with optional sub-county / town overrides)
   countyShipping: [
     {
       county: { type: String, required: true },
-      price: { type: Number, default: 500 }
+      price: { type: Number, default: 500 },
+      overrides: [
+        {
+          subCounty: { type: String, trim: true, default: '' },
+          town: { type: String, trim: true, default: '' },
+          price: { type: Number, required: true, min: 0 }
+        }
+      ]
     }
   ],
 
@@ -326,12 +333,12 @@ settingsSchema.statics.getSettings = async function () {
 
   // Seed default 47 counties if countyShipping is empty or missing
   const COUNTIES = [
-    'Nairobi', 'Mombasa', 'Kwale', 'Kilifi', 'Tana River', 'Lamu', 'Taita Taveta', 
-    'Garissa', 'Wajir', 'Mandera', 'Marsabit', 'Isiolo', 'Meru', 'Tharaka-Nithi', 
-    'Embu', 'Kitui', 'Machakos', 'Makueni', 'Nyandarua', 'Nyeri', 'Kirinyaga', 
-    'Mur\'ang\'a', 'Kiambu', 'Turkana', 'West Pokot', 'Samburu', 'Trans Nzoia', 
-    'Uasin Gishu', 'Elgeyo Marakwet', 'Nandi', 'Baringo', 'Laikipia', 'Nakuru', 
-    'Narok', 'Kajiado', 'Kericho', 'Bomet', 'Kakamega', 'Vihiga', 'Bungoma', 
+    'Nairobi', 'Mombasa', 'Kwale', 'Kilifi', 'Tana River', 'Lamu', 'Taita-Taveta',
+    'Garissa', 'Wajir', 'Mandera', 'Marsabit', 'Isiolo', 'Meru', 'Tharaka-Nithi',
+    'Embu', 'Kitui', 'Machakos', 'Makueni', 'Nyandarua', 'Nyeri', 'Kirinyaga',
+    "Murang'a", 'Kiambu', 'Turkana', 'West Pokot', 'Samburu', 'Trans Nzoia',
+    'Uasin Gishu', 'Elgeyo-Marakwet', 'Nandi', 'Baringo', 'Laikipia', 'Nakuru',
+    'Narok', 'Kajiado', 'Kericho', 'Bomet', 'Kakamega', 'Vihiga', 'Bungoma',
     'Busia', 'Siaya', 'Kisumu', 'Homa Bay', 'Migori', 'Kisii', 'Nyamira'
   ];
 

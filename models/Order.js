@@ -31,6 +31,7 @@ const contactSchema = new mongoose.Schema({
 
 const shippingSchema = new mongoose.Schema({
   county: { type: String, trim: true },
+  subCounty: { type: String, trim: true },
   town: { type: String, trim: true },
   address: { type: String, trim: true },
   country: { type: String, default: 'Kenya' }
@@ -44,6 +45,7 @@ const shippingAddressSchema = new mongoose.Schema({
   phone: { type: String, required: false },
   country: { type: String, default: 'Kenya' },
   county: { type: String },
+  subCounty: { type: String },
   town: { type: String },
   address: { type: String, required: false },
   city: { type: String }, // Keep for legacy
@@ -328,14 +330,11 @@ const orderSchema = new mongoose.Schema({
   couponCode: { type: String, uppercase: true },
   discountAmount: { type: Number, default: 0 },
 
-  // Inventory Reservation (Auto-expiry timestamp reference)
+  // Deprecated legacy field — DO NOT set a Date default or add a TTL (expireAfterSeconds) index.
+  // Orders must be retained permanently for history & audit; payment/stock expiry uses paymentExpiresAt & reservationExpiresAt.
   expiresAt: {
     type: Date,
-    default: function () {
-      // Default: 24 hours if unpaid
-      const hours = parseInt(process.env.PAYBILL_EXPIRY_HOURS, 10) || 24;
-      return new Date(Date.now() + hours * 60 * 60 * 1000);
-    }
+    default: null
   }
 
 }, {

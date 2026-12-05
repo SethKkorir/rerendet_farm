@@ -114,7 +114,10 @@
     }
 
     [data-theme='dark'] .admin-bottom-nav {
-        background: #020617;
+        background: var(--bg-glass, rgba(28, 30, 39, 0.94));
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        border-top-color: var(--border-light, rgba(255, 255, 255, 0.1));
     }
 }
 
@@ -235,7 +238,7 @@
 .mobile-drawer-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(10, 5, 2, 0.65);
+    background: var(--bg-overlay, rgba(16, 17, 22, 0.88));
     backdrop-filter: blur(6px);
     z-index: 2001;
 }
@@ -243,8 +246,8 @@
 .mobile-drawer-sheet {
     position: relative;
     z-index: 2002;
-    background: #1c140d;
-    border-top: 1px solid rgba(212, 175, 55, 0.25);
+    background: var(--bg-surface, #1E202A);
+    border-top: 1px solid var(--border-main, rgba(255, 255, 255, 0.15));
     border-radius: 24px 24px 0 0;
     padding: 0.75rem 1.25rem calc(20px + env(safe-area-inset-bottom, 0px));
     max-height: 82vh;
@@ -281,8 +284,8 @@
 
 /* Session Card in Mobile Drawer */
 .mobile-drawer-session-card {
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(212, 175, 55, 0.2);
+    background: var(--bg-card, #242634);
+    border: 1px solid var(--border-light, rgba(255, 255, 255, 0.1));
     border-radius: 16px;
     padding: 0.9rem 1rem;
     display: flex;
@@ -381,9 +384,9 @@
     gap: 0.65rem;
     padding: 0.6rem 0.75rem;
     border-radius: 12px;
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    background: rgba(255, 255, 255, 0.03);
-    color: var(--text-main, #FAF6F0);
+    border: 1px solid var(--border-light, rgba(255, 255, 255, 0.1));
+    background: var(--bg-card, #242634);
+    color: var(--text-main, #FFFFFF);
     text-align: left;
     cursor: pointer;
     position: relative;

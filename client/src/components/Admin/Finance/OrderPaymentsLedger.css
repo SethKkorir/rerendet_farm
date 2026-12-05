@@ -39,3 +39,113 @@
 .tx-view-switch button { border: 1px solid #e7e5e4; background: #fff; padding: 8px 16px; border-radius: 8px; font-size: 13px; cursor: pointer; color: #44403c; }
 .tx-view-switch button.active { background: #18181b; color: #fff; border-color: #18181b; }
 @media (max-width: 720px) { .opl-kpis { grid-template-columns: 1fr; } }
+
+/* ── Dark Mode (Website Obsidian & Champagne Gold) ── */
+[data-theme='dark'] .opl-kpi {
+  background: var(--bg-card);
+  border-color: var(--border-light);
+}
+
+[data-theme='dark'] .opl-kpi span {
+  color: var(--text-muted);
+}
+
+[data-theme='dark'] .opl-kpi strong {
+  color: var(--text-main);
+}
+
+[data-theme='dark'] .opl-tabs button,
+[data-theme='dark'] .opl-refresh,
+[data-theme='dark'] .opl-dl,
+[data-theme='dark'] .opl-pager button,
+[data-theme='dark'] .tx-view-switch button {
+  background: var(--bg-surface);
+  border-color: var(--border-main);
+  color: var(--text-muted);
+}
+
+[data-theme='dark'] .opl-tabs button.active,
+[data-theme='dark'] .tx-view-switch button.active {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: #101116;
+  font-weight: 700;
+}
+
+[data-theme='dark'] .opl-search {
+  background: var(--bg-input);
+  border-color: var(--border-main);
+  color: var(--text-muted);
+}
+
+[data-theme='dark'] .opl-search input {
+  color: var(--text-main);
+}
+
+[data-theme='dark'] .opl-search input::placeholder {
+  color: var(--text-dim);
+}
+
+[data-theme='dark'] .opl-table-wrap {
+  background: var(--bg-surface);
+  border-color: var(--border-light);
+}
+
+[data-theme='dark'] .opl-table th {
+  color: var(--text-dim);
+  border-bottom-color: var(--border-light);
+  background: var(--bg-deep);
+}
+
+[data-theme='dark'] .opl-table td {
+  color: var(--text-main);
+  border-bottom-color: var(--border-light);
+}
+
+[data-theme='dark'] .opl-table small,
+[data-theme='dark'] .opl-empty,
+[data-theme='dark'] .opl-pager {
+  color: var(--text-muted);
+}
+
+[data-theme='dark'] .opl-none {
+  color: var(--text-dim);
+}
+
+[data-theme='dark'] .opl-dl:hover {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: #101116;
+}
+
+[data-theme='dark'] .opl-pill {
+  background: var(--bg-card);
+  color: var(--text-muted);
+}
+
+[data-theme='dark'] .opl-pill.paid {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+
+[data-theme='dark'] .opl-pill.partially_paid {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+}
+
+[data-theme='dark'] .opl-pill.pending,
+[data-theme='dark'] .opl-pill.payment_reported {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-muted);
+}
+
+[data-theme='dark'] .opl-pill.expired,
+[data-theme='dark'] .opl-pill.failed {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
+[data-theme='dark'] .opl-pill.refunded {
+  background: rgba(99, 102, 241, 0.2);
+  color: #c7d2fe;
+}

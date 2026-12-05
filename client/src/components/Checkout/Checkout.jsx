@@ -11,7 +11,13 @@ import {
 import BrandLoader from '../UI/BrandLoader';
 import RefundPolicyModal from './RefundPolicyModal';
 import './Checkout.css';
-import { KENYA_LOCATIONS } from '../../utils/kenyaLocations';
+import {
+  KENYA_LOCATIONS,
+  fetchKenyaLocations,
+  getSubCountiesForCounty,
+  getGroupedTownsForSubCounty,
+  normalizeCountyKey
+} from '../../utils/kenyaLocations';
 import { isProductOutOfStock } from '../../utils/stockValidator';
 import { getFunnelSessionId, trackFunnelEvent } from '../../utils/funnelTracker';
 import {
@@ -24,7 +30,6 @@ import {
   getOrderStatus
 } from '../../api/api';
 
-const KENYAN_COUNTIES = Object.keys(KENYA_LOCATIONS).sort();
 const LOCAL_DRAFT_STORAGE_KEY = 'rf_checkout_draft_v1';
 const SESSION_PAY_STATE_KEY = 'rf_checkout_payment_state_v1';
 
@@ -117,6 +122,7 @@ function Checkout() {
       phone: normalizePhoneInput(defaultPhone),
       name: defaultName || '',
       county: saved.county || user?.shippingInfo?.county || '',
+      subCounty: saved.subCounty || user?.shippingInfo?.subCounty || '',
       town: saved.town || user?.shippingInfo?.town || '',
       address: saved.address || user?.shippingInfo?.address || '',
       email: saved.email || user?.email || ''
@@ -199,6 +205,27 @@ function Checkout() {
 
   const refundSummary = publicSettings?.policies?.refundSummary || publicSettings?.store?.refundSummary || '';
   const [showRefundModal, setShowRefundModal] = useState(false);
+  const [kenyaLocations, setKenyaLocations] = useState(KENYA_LOCATIONS);
+  const [kenyaHierarchy, setKenyaHierarchy] = useState({});
+
+  useEffect(() => {
+    let mounted = true;
+    fetchKenyaLocations().then(({ locations, hierarchy }) => {
+      if (!mounted) return;
+      if (locations && Object.keys(locations).length > 0) {
+        setKenyaLocations(locations);
+      }
+      if (hierarchy && Object.keys(hierarchy).length > 0) {
+        setKenyaHierarchy(hierarchy);
+      }
+    });
+    return () => { mounted = false; };
+  }, []);
+
+  const kenyanCounties = useMemo(
+    () => Object.keys(kenyaLocations).sort(),
+    [kenyaLocations]
+  );
 
   // County pricing map directly from Admin Dashboard (Settings -> countyShipping)
   const countyPriceMap = useMemo(() => {
@@ -206,7 +233,7 @@ function Checkout() {
     if (Array.isArray(publicSettings?.payment?.countyShipping)) {
       publicSettings.payment.countyShipping.forEach((item) => {
         if (item?.county && typeof item.price === 'number') {
-          map[item.county.toLowerCase()] = item.price;
+          map[normalizeCountyKey(item.county)] = item.price;
         }
       });
     }
@@ -263,6 +290,7 @@ function Checkout() {
         : prev.phone,
       name: prev.name || `${user.firstName || ''} ${user.lastName || ''}`.trim(),
       county: prev.county || user.shippingInfo?.county || '',
+      subCounty: prev.subCounty || user.shippingInfo?.subCounty || '',
       town: prev.town || user.shippingInfo?.town || '',
       address: prev.address || user.shippingInfo?.address || '',
       email: prev.email || user.email || ''
@@ -284,6 +312,7 @@ function Checkout() {
           name: prev.name || serverDraft.name || '',
           email: prev.email || serverDraft.email || '',
           county: prev.county || serverDraft.county || '',
+          subCounty: prev.subCounty || serverDraft.subCounty || '',
           town: prev.town || serverDraft.town || '',
           address: prev.address || serverDraft.address || ''
         }));
@@ -292,7 +321,7 @@ function Checkout() {
     return () => { active = false; };
   }, []);
 
-  // Persist phone, name, email, county, town, address in localStorage
+  // Persist phone, name, email, county, subCounty, town, address in localStorage
   useEffect(() => {
     try {
       localStorage.setItem(
@@ -302,20 +331,33 @@ function Checkout() {
           name: form.name,
           email: form.email,
           county: form.county,
+          subCounty: form.subCounty,
           town: form.town,
           address: form.address
         })
       );
     } catch { }
-  }, [form.phone, form.name, form.email, form.county, form.town, form.address]);
+  }, [form.phone, form.name, form.email, form.county, form.subCounty, form.town, form.address]);
 
-  // Available towns for the selected county
-  const availableTowns = useMemo(() => {
-    if (!form.county) return [];
-    return KENYA_LOCATIONS[form.county] || [`${form.county} Town`];
-  }, [form.county]);
+  // Available sub-counties for selected county
+  const availableSubCounties = useMemo(() => (
+    getSubCountiesForCounty(kenyaHierarchy, form.county)
+  ), [kenyaHierarchy, form.county]);
 
-  // Inline field validation
+  // Available towns grouped cleanly: active sub-county towns/areas first, then remaining county towns
+  const { primaryTowns, otherCountyTowns } = useMemo(() => {
+    if (!form.county) return { primaryTowns: [], otherCountyTowns: [] };
+    if (availableSubCounties.length > 0 && !form.subCounty) {
+      return { primaryTowns: [], otherCountyTowns: [] };
+    }
+    const grouped = getGroupedTownsForSubCounty(kenyaHierarchy, kenyaLocations, form.county, form.subCounty);
+    if (grouped.primaryTowns.length === 0 && grouped.otherCountyTowns.length === 0) {
+      return { primaryTowns: [`${form.county} Town`], otherCountyTowns: [] };
+    }
+    return grouped;
+  }, [form.county, form.subCounty, availableSubCounties.length, kenyaHierarchy, kenyaLocations]);
+
+  // Inline field validation (Specific location/address is optional)
   const fieldErrors = useMemo(() => {
     const errs = {};
     if (!isValidKenyanMobile(form.phone)) {
@@ -327,11 +369,11 @@ function Checkout() {
     if (!form.county) {
       errs.county = 'Choose your delivery county.';
     }
-    if (!form.town) {
-      errs.town = 'Choose your area or town.';
+    if (form.county && availableSubCounties.length > 0 && !form.subCounty) {
+      errs.subCounty = 'Choose your sub-county.';
     }
-    if (!form.address || form.address.trim().length < 3) {
-      errs.address = 'Enter your building, floor, or landmark.';
+    if (!form.town) {
+      errs.town = 'Choose your town.';
     }
     if (!form.email || !form.email.trim()) {
       errs.email = 'Enter your email address to receive your receipt and tracking link.';
@@ -339,7 +381,7 @@ function Checkout() {
       errs.email = 'Enter a valid email address (e.g. name@example.com).';
     }
     return errs;
-  }, [form]);
+  }, [form, availableSubCounties.length]);
 
   const isFormValid = Object.keys(fieldErrors).length === 0 && cart.length > 0 && !pricingIssue;
 
@@ -359,6 +401,7 @@ function Checkout() {
         name: nextForm.name.trim(),
         email: nextForm.email ? nextForm.email.trim() : undefined,
         county: nextForm.county,
+        subCounty: nextForm.subCounty,
         town: nextForm.town,
         address: nextForm.address.trim(),
         contactConsent: false
@@ -376,6 +419,7 @@ function Checkout() {
         phone: isValidKenyanMobile(form.phone) ? toCanonicalPhone(form.phone) : '',
         name: form.name,
         county: form.county,
+        subCounty: form.subCounty,
         town: form.town,
         address: form.address,
         email: form.email,
@@ -416,11 +460,11 @@ function Checkout() {
     } finally {
       setCalculatingTotals(false);
     }
-  }, [cart, form.county, form.town, form.phone, form.name, form.address, form.email, appliedPromoCode, localItemsTotal, pricing.total]);
+  }, [cart, form.county, form.subCounty, form.town, form.phone, form.name, form.address, form.email, appliedPromoCode, localItemsTotal, pricing.total]);
 
   useEffect(() => {
     refreshServerTotals(appliedPromoCode);
-  }, [cart, form.county, form.town, appliedPromoCode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cart, form.county, form.subCounty, form.town, appliedPromoCode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current) {
@@ -775,8 +819,10 @@ function Checkout() {
     setForm((prev) => {
       const next = { ...prev, [field]: value };
       if (field === 'county') {
-        const towns = KENYA_LOCATIONS[value] || [];
-        next.town = towns[0] || '';
+        next.subCounty = '';
+        next.town = '';
+      } else if (field === 'subCounty') {
+        next.town = '';
       }
       return next;
     });
@@ -812,6 +858,7 @@ function Checkout() {
         },
         shipping: {
           county: form.county,
+          ...(form.subCounty ? { subCounty: form.subCounty } : {}),
           town: form.town,
           address: form.address.trim()
         },
@@ -852,8 +899,8 @@ function Checkout() {
       phone: true,
       name: true,
       county: true,
+      subCounty: true,
       town: true,
-      address: true,
       email: true
     });
 
@@ -1168,6 +1215,7 @@ function Checkout() {
             <input
               id="chk-dtb-mpesa-code"
               type="text"
+              className="chk-dtb-code-input"
               value={dtbCode}
               onChange={(e) => setDtbCode(e.target.value.toUpperCase())}
               placeholder="e.g. QKH7123456"
@@ -1179,8 +1227,11 @@ function Checkout() {
                 borderRadius: '8px',
                 fontFamily: 'monospace',
                 fontSize: '0.95rem',
+                fontWeight: 700,
                 textTransform: 'uppercase',
                 background: '#FFFFFF',
+                color: '#0F172A',
+                caretColor: '#0F172A',
                 letterSpacing: '1px'
               }}
             />
@@ -1452,7 +1503,7 @@ function Checkout() {
               )}
             </div>
 
-            {/* Field 4: County (all 47) and Area/Town */}
+            {/* Field 4: County and Sub-County */}
             <div className="chk-two-col-fields">
               <div className="chk-field-group">
                 <label htmlFor="chk-county" className="chk-label">
@@ -1469,9 +1520,9 @@ function Checkout() {
                   aria-invalid={Boolean(touched.county && fieldErrors.county)}
                   aria-describedby={touched.county && fieldErrors.county ? 'chk-county-error' : undefined}
                 >
-                  <option value="">Select county (47 counties)</option>
-                  {KENYAN_COUNTIES.map((c) => {
-                    const feeVal = countyPriceMap[c.toLowerCase()];
+                  <option value="">Select county ({kenyanCounties.length} counties)</option>
+                  {kenyanCounties.map((c) => {
+                    const feeVal = countyPriceMap[normalizeCountyKey(c)];
                     return (
                       <option key={c} value={c}>
                         {c}{feeVal !== undefined ? ` — KES ${Number(feeVal).toLocaleString()}` : ''}
@@ -1487,13 +1538,43 @@ function Checkout() {
               </div>
 
               <div className="chk-field-group">
+                <label htmlFor="chk-subcounty" className="chk-label">
+                  Sub-County <span className="chk-req">*</span>
+                </label>
+                <select
+                  id="chk-subcounty"
+                  name="subCounty"
+                  disabled={isFormLocked || !form.county || availableSubCounties.length === 0}
+                  className={`chk-input chk-select ${touched.subCounty && fieldErrors.subCounty ? 'has-error' : ''}`}
+                  value={form.subCounty}
+                  onChange={(e) => handleFieldChange('subCounty', e.target.value)}
+                  onBlur={() => handleFieldBlur('subCounty')}
+                  aria-invalid={Boolean(touched.subCounty && fieldErrors.subCounty)}
+                  aria-describedby={touched.subCounty && fieldErrors.subCounty ? 'chk-subcounty-error' : undefined}
+                >
+                  <option value="">{form.county ? 'Select sub-county' : 'Choose a county first'}</option>
+                  {availableSubCounties.map((sc) => (
+                    <option key={sc} value={sc}>{sc}</option>
+                  ))}
+                </select>
+                {touched.subCounty && fieldErrors.subCounty && (
+                  <p id="chk-subcounty-error" className="chk-error-msg" role="alert">
+                    {fieldErrors.subCounty}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Field 5: Town and Specific Location (Optional) */}
+            <div className="chk-two-col-fields">
+              <div className="chk-field-group">
                 <label htmlFor="chk-town" className="chk-label">
-                  Area / Town <span className="chk-req">*</span>
+                  Town <span className="chk-req">*</span>
                 </label>
                 <select
                   id="chk-town"
                   name="town"
-                  disabled={isFormLocked || !form.county}
+                  disabled={isFormLocked || !form.county || (availableSubCounties.length > 0 && !form.subCounty)}
                   className={`chk-input chk-select ${touched.town && fieldErrors.town ? 'has-error' : ''}`}
                   value={form.town}
                   onChange={(e) => handleFieldChange('town', e.target.value)}
@@ -1501,10 +1582,29 @@ function Checkout() {
                   aria-invalid={Boolean(touched.town && fieldErrors.town)}
                   aria-describedby={touched.town && fieldErrors.town ? 'chk-town-error' : undefined}
                 >
-                  <option value="">{form.county ? 'Select area / town' : 'Choose a county first'}</option>
-                  {availableTowns.map((t) => (
-                    <option key={t} value={t}>{t}</option>
-                  ))}
+                  <option value="">
+                    {!form.county
+                      ? 'Choose a county first'
+                      : (availableSubCounties.length > 0 && !form.subCounty ? 'Choose a sub-county first' : 'Select town')}
+                  </option>
+                  {otherCountyTowns.length > 0 && form.subCounty ? (
+                    <>
+                      <optgroup label={`${form.subCounty} Towns & Areas`}>
+                        {primaryTowns.map((t) => (
+                          <option key={t} value={t}>{t}</option>
+                        ))}
+                      </optgroup>
+                      <optgroup label={`More Towns in ${form.county}`}>
+                        {otherCountyTowns.map((t) => (
+                          <option key={`other-${t}`} value={t}>{t}</option>
+                        ))}
+                      </optgroup>
+                    </>
+                  ) : (
+                    primaryTowns.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))
+                  )}
                 </select>
                 {touched.town && fieldErrors.town && (
                   <p id="chk-town-error" className="chk-error-msg" role="alert">
@@ -1512,32 +1612,24 @@ function Checkout() {
                   </p>
                 )}
               </div>
-            </div>
 
-            {/* Field 5: Delivery address or landmark (single field) */}
-            <div className="chk-field-group">
-              <label htmlFor="chk-address" className="chk-label">
-                Delivery Address or Landmark <span className="chk-req">*</span>
-              </label>
-              <input
-                id="chk-address"
-                name="address"
-                type="text"
-                autoComplete="street-address"
-                disabled={isFormLocked}
-                className={`chk-input ${touched.address && fieldErrors.address ? 'has-error' : ''}`}
-                value={form.address}
-                onChange={(e) => handleFieldChange('address', e.target.value)}
-                onBlur={() => handleFieldBlur('address')}
-                placeholder="Building, floor, landmark"
-                aria-invalid={Boolean(touched.address && fieldErrors.address)}
-                aria-describedby={touched.address && fieldErrors.address ? 'chk-address-error' : undefined}
-              />
-              {touched.address && fieldErrors.address && (
-                <p id="chk-address-error" className="chk-error-msg" role="alert">
-                  {fieldErrors.address}
-                </p>
-              )}
+              <div className="chk-field-group">
+                <label htmlFor="chk-address" className="chk-label">
+                  Specific Location (Optional)
+                </label>
+                <input
+                  id="chk-address"
+                  name="address"
+                  type="text"
+                  autoComplete="street-address"
+                  disabled={isFormLocked}
+                  className="chk-input"
+                  value={form.address}
+                  onChange={(e) => handleFieldChange('address', e.target.value)}
+                  onBlur={() => handleFieldBlur('address')}
+                  placeholder="Building, estate, road, or landmark (optional)"
+                />
+              </div>
             </div>
           </section>
 

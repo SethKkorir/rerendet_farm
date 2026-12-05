@@ -141,6 +141,13 @@ const createOrder = asyncHandler(async (req, res) => {
       ''
     ).trim();
 
+    const subCounty = String(
+      rawShipping.subCounty ||
+      req.body?.subCounty ||
+      rawLegacyAddress.subCounty ||
+      ''
+    ).trim();
+
     const town = String(
       rawShipping.town ||
       req.body?.town ||
@@ -192,16 +199,7 @@ const createOrder = asyncHandler(async (req, res) => {
       return res.status(400).json({
         success: false,
         code: 'INVALID_TOWN',
-        message: 'Delivery area or town is required.'
-      });
-    }
-
-    if (!address || address.length < 3) {
-      await abortAndEnd();
-      return res.status(400).json({
-        success: false,
-        code: 'INVALID_ADDRESS',
-        message: 'Delivery address or landmark is required.'
+        message: 'Delivery town is required.'
       });
     }
 
@@ -224,6 +222,7 @@ const createOrder = asyncHandler(async (req, res) => {
       pricing = await computeTotals({
         cartItems: rawItems,
         county,
+        subCounty,
         town,
         promoCode,
         clientDisplayedTotal: req.body?.clientDisplayedTotal ?? req.body?.totalAmount ?? null
@@ -301,6 +300,7 @@ const createOrder = asyncHandler(async (req, res) => {
       },
       shipping: {
         county,
+        ...(subCounty ? { subCounty } : {}),
         town,
         address,
         country: 'Kenya'
@@ -326,7 +326,6 @@ const createOrder = asyncHandler(async (req, res) => {
       reservationStartedAt: new Date(),
       reservationExpiresAt: computeInitialReservationExpiry(paymentMethod),
       paymentExpiresAt: computeInitialReservationExpiry(paymentMethod),
-      expiresAt: computeInitialReservationExpiry(paymentMethod),
       totalPaid: 0,
       outstandingBalance: pricing.total,
       orderEvents: [

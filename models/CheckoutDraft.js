@@ -25,6 +25,11 @@ const checkoutDraftSchema = new mongoose.Schema({
     trim: true,
     default: ''
   },
+  subCounty: {
+    type: String,
+    trim: true,
+    default: ''
+  },
   town: {
     type: String,
     trim: true,

@@ -66,7 +66,7 @@ Maintains order state, financials, fulfillment details, and audit history.
     *   `paymentStatus` (String, enum: `pending`, `paid`, `failed`, `refunded`).
     *   `fulfillmentStatus` (String, enum: `unfulfilled`, `packed`, `shipped`, `delivered`, `returned`).
     *   `roastStage` (String, enum: `roast_scheduled`, `roasting_in_progress`, etc.).
-    *   `expiresAt` (Date, expires in 30 minutes unless payment is confirmed).
+    *   `paymentExpiresAt` / `reservationExpiresAt` (Date, unpaid payment/stock reservation window; orders are never auto-deleted and transition to `expired`/`cancelled` via `orderExpiryService`).
 *   **Virtuals**:
     *   `status`: Backward compatibility helper mapping granular statuses to display states (`Cancelled`, `Returned`, `Delivered`, `Shipped`, `Processing`, `Confirmed`).
 *   **Hooks**:
@@ -75,7 +75,7 @@ Maintains order state, financials, fulfillment details, and audit history.
     *   `createdAt`: -1 (for fast sorting).
     *   `paymentStatus`: 1, `createdAt`: -1 (compound index).
     *   `user`: 1 (user filter speed).
-    *   `expiresAt`: TTL index set to expire documents at the designated timestamp.
+    *   `paymentMethod`: 1, `paymentStatus`: 1, `paymentExpiresAt`: 1 (compound index for expiry status scans; `orders` must NEVER use a TTL index).
 
 ### 3.3. Product Schema (`products`)
 Houses catalog details, stock states, and categorization.
@@ -158,7 +158,7 @@ schema.pre('findOneAndUpdate', blockMutations);
 | :--- | :--- | :--- | :--- |
 | `products` | `name`, `tags`, `origin`, `description` | Text Index | Global Catalog Search |
 | `products` | `seo.slug` | Unique, Sparse | SEO routing lookup |
-| `orders` | `expiresAt` | TTL Index (30m) | Auto-expiring unpaid order bookings |
+| `orders` | `paymentMethod`, `paymentStatus`, `paymentExpiresAt` | Compound | Expiring unpaid order reservations without deleting orders |
 | `paymenttransactions` | `transactionId`, `provider` | Compound Unique | Prevents cross-provider ID collisions |
 | `paymentauditlogs` | `event`, `createdAt` | Compound | Financial audit logs chronological query |
 | `customersessions` | `expiresAt` | TTL Index (0s) | Revoking expired tokens |

@@ -3,6 +3,7 @@ import Product from '../models/Product.js';
 import Coupon from '../models/Coupon.js';
 import DeliveryZone, { seedDefaultDeliveryZones } from '../models/DeliveryZone.js';
 import { decodeCartProductId } from './cartService.js';
+import { normalizeCountyKey } from '../utils/kenyaLocations.js';
 
 export class PricingError extends Error {
   constructor(code, message, details = {}) {
@@ -58,6 +59,7 @@ export const getFreeDeliveryThreshold = (overrideThreshold) => {
 export const computeTotals = async ({
   cartItems = [],
   county = '',
+  subCounty = '',
   town = '',
   promoCode = '',
   clientDisplayedTotal = null,
@@ -214,6 +216,7 @@ export const computeTotals = async ({
 
   // 3. Delivery fee lookup
   const cleanCounty = String(county || '').trim();
+  const cleanSubCounty = String(subCounty || '').trim();
   const cleanTown = String(town || '').trim();
 
   let settings = null;
@@ -246,14 +249,37 @@ export const computeTotals = async ({
       }
     }
 
-    // B. Primary source of truth: Admin Dashboard Settings (Settings.countyShipping)
+    // B. Primary source of truth: Admin Dashboard Settings (Settings.countyShipping + optional subCounty/town overrides)
     if (fee === null && Array.isArray(settings?.countyShipping) && settings.countyShipping.length > 0) {
-      const countyLower = cleanCounty.toLowerCase();
+      const normalizedCleanCounty = normalizeCountyKey(cleanCounty);
       const countyEntry = settings.countyShipping.find(
-        (entry) => String(entry?.county || '').trim().toLowerCase() === countyLower
+        (entry) => normalizeCountyKey(entry?.county) === normalizedCleanCounty
       );
-      if (countyEntry && typeof countyEntry.price === 'number' && !isNaN(countyEntry.price)) {
-        fee = Math.round(countyEntry.price);
+      if (countyEntry) {
+        const overrides = Array.isArray(countyEntry.overrides) ? countyEntry.overrides : [];
+        const normSub = normalizeCountyKey(cleanSubCounty);
+        const normTown = normalizeCountyKey(cleanTown);
+
+        let matchedOverride = null;
+        if (normTown && overrides.length > 0) {
+          matchedOverride =
+            (normSub && overrides.find((ov) =>
+              normalizeCountyKey(ov?.town) === normTown &&
+              normalizeCountyKey(ov?.subCounty) === normSub
+            )) ||
+            overrides.find((ov) => normalizeCountyKey(ov?.town) === normTown) ||
+            null;
+        }
+        if (!matchedOverride && normSub && overrides.length > 0) {
+          matchedOverride = overrides.find((ov) =>
+            normalizeCountyKey(ov?.subCounty) === normSub && !String(ov?.town || '').trim()
+          ) || null;
+        }
+
+        const resolvedPrice = matchedOverride?.price ?? countyEntry.price;
+        if (typeof resolvedPrice === 'number' && !isNaN(resolvedPrice)) {
+          fee = Math.round(resolvedPrice);
+        }
       }
     }
 
@@ -272,6 +298,11 @@ export const computeTotals = async ({
         }
         if (!zone) {
           zone = await DeliveryZone.findOne({ county: countyRegex, area: null, isActive: true }).lean();
+        }
+        if (!zone) {
+          const normalizedCleanCounty = normalizeCountyKey(cleanCounty);
+          const defaultZones = await DeliveryZone.find({ area: null, isActive: true }).lean();
+          zone = defaultZones.find((z) => normalizeCountyKey(z.county) === normalizedCleanCounty) || null;
         }
         if (zone && typeof zone.fee === 'number') {
           fee = Math.round(zone.fee);

@@ -3,7 +3,13 @@
 
 import asyncHandler from 'express-async-handler';
 import { BASE_COUNTRIES, SUBDIVISIONS, getFlagEmoji } from '../utils/globalLocationsData.js';
-import { KENYA_LOCATIONS, getShippingZone } from '../utils/kenyaLocations.js';
+import {
+  KENYA_LOCATIONS,
+  KENYA_COUNTIES,
+  KENYA_HIERARCHY,
+  getKenyaCountyDetails,
+  searchKenyaLocations
+} from '../utils/kenyaLocations.js';
 
 // In-memory cache for country dataset
 let countriesCache = null;
@@ -208,10 +214,50 @@ export const getSubdivisions = asyncHandler(async (req, res) => {
 export const getKenyaLocations = asyncHandler(async (req, res) => {
   res.json({
     success: true,
+    source: 'kenya-locations',
     country: 'Kenya',
-    countiesCount: Object.keys(KENYA_LOCATIONS).length,
-    counties: Object.keys(KENYA_LOCATIONS).sort(),
-    locations: KENYA_LOCATIONS
+    countiesCount: KENYA_COUNTIES.length,
+    counties: KENYA_COUNTIES,
+    locations: KENYA_LOCATIONS,
+    hierarchy: KENYA_HIERARCHY
+  });
+});
+
+/**
+ * @desc    Search Kenyan counties, sub-counties, wards, localities, and areas
+ * @route   GET /api/locations/kenya/search
+ * @access  Public
+ */
+export const searchKenyaLocationsHandler = asyncHandler(async (req, res) => {
+  const query = String(req.query.q || '').trim();
+  const limit = Number(req.query.limit) || 15;
+  const results = query ? searchKenyaLocations(query, limit) : [];
+
+  res.json({
+    success: true,
+    query,
+    count: results.length,
+    data: results
+  });
+});
+
+/**
+ * @desc    Get sub-counties, localities, wards, and areas for a Kenyan county
+ * @route   GET /api/locations/kenya/:county
+ * @access  Public
+ */
+export const getKenyaCountyDetailsHandler = asyncHandler(async (req, res) => {
+  const details = getKenyaCountyDetails(req.params.county);
+  if (!details) {
+    return res.status(404).json({
+      success: false,
+      message: `Kenyan county '${req.params.county}' not found`
+    });
+  }
+
+  res.json({
+    success: true,
+    data: details
   });
 });
 

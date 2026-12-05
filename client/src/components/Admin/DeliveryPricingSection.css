@@ -1,0 +1,431 @@
+.dp-root {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-glass);
+  border-radius: 12px;
+  background: var(--bg-card);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.dp-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Toolbar ── */
+.dp-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.9rem 1rem 0;
+  background: var(--bg-deep);
+  border-bottom: 1px solid var(--border-glass);
+}
+
+.dp-toolbar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.dp-input {
+  height: 38px;
+  box-sizing: border-box;
+  padding: 0 0.75rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-main);
+  background: var(--bg-input);
+  color: var(--text-main);
+  font-size: 0.84rem;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dp-input:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(212, 175, 55, 0.14);
+}
+
+.dp-search {
+  flex: 1 1 240px;
+  min-width: 200px;
+}
+
+.dp-bulk-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.dp-bulk-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.dp-kes-field {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.dp-kes-field .dp-input {
+  padding-right: 2.5rem;
+}
+
+.dp-kes-unit {
+  position: absolute;
+  right: 0.65rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.dp-bulk-input {
+  width: 110px;
+}
+
+.dp-price-input {
+  width: 120px;
+}
+
+.dp-price-input-sm {
+  width: 108px;
+  height: 34px;
+}
+
+.dp-btn {
+  height: 38px;
+  padding: 0 0.9rem;
+  border-radius: 8px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: opacity 0.15s ease, background 0.15s ease;
+  white-space: nowrap;
+}
+
+.dp-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.dp-btn-secondary {
+  background: var(--bg-card);
+  border-color: var(--border-main);
+  color: var(--text-main);
+}
+
+.dp-btn-secondary:hover:not(:disabled) {
+  border-color: var(--color-primary);
+}
+
+.dp-btn-primary {
+  background: var(--color-primary, #D4AF37);
+  color: #1C120C;
+}
+
+.dp-btn-primary:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+/* ── Filter Tabs ── */
+.dp-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.dp-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.dp-tab {
+  position: relative;
+  background: none;
+  border: none;
+  padding: 0.65rem 0.75rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+  font-family: inherit;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dp-tab.active {
+  color: var(--text-main);
+  font-weight: 700;
+}
+
+.dp-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0.5rem;
+  right: 0.5rem;
+  bottom: 0;
+  height: 2px;
+  background: var(--color-primary, #D4AF37);
+  border-radius: 2px 2px 0 0;
+}
+
+/* ── County Rows ── */
+.dp-list {
+  max-height: 460px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.dp-empty {
+  padding: 2.5rem 1rem;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.dp-county-block {
+  border-bottom: 1px solid var(--border-glass);
+}
+
+.dp-county-block:last-child {
+  border-bottom: none;
+}
+
+.dp-county-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.7rem 1rem;
+  transition: background 0.12s ease;
+}
+
+.dp-county-row:hover {
+  background: var(--bg-deep);
+}
+
+.dp-county-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.dp-county-name {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.dp-override-count {
+  font-size: 0.75rem;
+  color: var(--color-primary, #D4AF37);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dp-county-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-shrink: 0;
+}
+
+.dp-toggle-btn {
+  background: none;
+  border: 1px solid var(--border-main);
+  color: var(--text-muted);
+  border-radius: 7px;
+  height: 36px;
+  padding: 0 0.7rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.dp-toggle-btn:hover {
+  color: var(--text-main);
+  border-color: var(--color-primary);
+}
+
+/* ── Expanded Override Panel ── */
+.dp-overrides-panel {
+  background: var(--bg-deep);
+  border-top: 1px solid var(--border-glass);
+  padding: 0.85rem 1rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.dp-override-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.dp-override-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border-glass);
+  border-radius: 8px;
+}
+
+.dp-override-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-main);
+  min-width: 0;
+}
+
+.dp-override-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.dp-remove-btn {
+  background: none;
+  border: none;
+  color: #ef4444;
+  font-size: 0.76rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 0.35rem 0.45rem;
+}
+
+.dp-remove-btn:hover {
+  text-decoration: underline;
+}
+
+.dp-add-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 120px auto;
+  gap: 0.55rem;
+  align-items: center;
+}
+
+.dp-select {
+  width: 100%;
+  min-width: 0;
+}
+
+.dp-add-price {
+  width: 100%;
+}
+
+.dp-add-price .dp-input {
+  width: 100%;
+}
+
+/* ── Mobile (<680px) ── */
+@media (max-width: 680px) {
+  .dp-input,
+  .dp-btn,
+  .dp-toggle-btn {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .dp-toggle-btn {
+    font-size: 0.82rem;
+  }
+
+  .dp-toolbar {
+    padding: 0.85rem 0.85rem 0;
+  }
+
+  .dp-toolbar-top {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .dp-search {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .dp-bulk-wrap {
+    width: 100%;
+  }
+
+  .dp-bulk-wrap .dp-kes-field {
+    flex: 1;
+  }
+
+  .dp-bulk-input {
+    width: 100%;
+  }
+
+  .dp-county-row {
+    flex-wrap: wrap;
+    padding: 0.75rem 0.85rem;
+  }
+
+  .dp-county-meta {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .dp-county-controls {
+    width: 100%;
+  }
+
+  .dp-county-controls .dp-kes-field {
+    flex: 1;
+  }
+
+  .dp-price-input {
+    width: 100%;
+  }
+
+  .dp-override-item {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
+  }
+
+  .dp-override-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .dp-override-actions .dp-kes-field {
+    flex: 1;
+  }
+
+  .dp-price-input-sm {
+    width: 100%;
+    height: 44px;
+  }
+
+  .dp-add-row {
+    grid-template-columns: 1fr;
+    gap: 0.55rem;
+  }
+
+  .dp-add-row .dp-btn {
+    width: 100%;
+  }
+}

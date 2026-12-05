@@ -138,3 +138,59 @@
     border-radius: 4px;
     font-family: monospace;
 }
+
+/* ── Dark Mode (Website Obsidian & Champagne Gold) ── */
+[data-theme='dark'] .command-palette-overlay {
+    background: var(--bg-overlay);
+}
+
+[data-theme='dark'] .command-palette {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-main);
+    box-shadow: var(--shadow-lg);
+}
+
+[data-theme='dark'] .cp-header {
+    border-bottom-color: var(--border-light);
+}
+
+[data-theme='dark'] .cp-header input {
+    color: var(--text-main);
+}
+
+[data-theme='dark'] .cp-header input::placeholder {
+    color: var(--text-dim);
+}
+
+[data-theme='dark'] .cp-icon,
+[data-theme='dark'] .cp-close {
+    color: var(--text-dim);
+}
+
+[data-theme='dark'] .cp-label {
+    color: var(--text-dim);
+}
+
+[data-theme='dark'] .cp-item {
+    color: var(--text-muted);
+}
+
+[data-theme='dark'] .cp-item:hover {
+    background: var(--bg-card);
+    color: var(--text-main);
+}
+
+[data-theme='dark'] .cp-item-icon {
+    color: var(--text-gold);
+}
+
+[data-theme='dark'] .cp-footer {
+    background: var(--bg-deep);
+    border-top-color: var(--border-light);
+}
+
+[data-theme='dark'] .key-hint {
+    background: var(--bg-card);
+    color: var(--text-muted);
+    border: 1px solid var(--border-light);
+}

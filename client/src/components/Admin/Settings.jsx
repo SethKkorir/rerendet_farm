@@ -29,6 +29,7 @@ import {
   getWhatsAppShareUrl,
   getSocialCaption
 } from '../../utils/brewCardGenerator';
+import DeliveryPricingSection from './DeliveryPricingSection';
 import './Settings.css';
 
 // ─── Helpers ────────────────────────────────────────────────────
@@ -191,7 +192,6 @@ const Settings = () => {
   const [notifyCustomers, setNotifyCustomers] = useState(false);
   const [activeModal, setActiveModal] = useState(null);
   const [twoFactorForm, setTwoFactorForm] = useState({ password: '' });
-  const [countySearch, setCountySearch] = useState('');
 
   // 🛡️ Upgraded Emergency Super Gate States
   const [magicLinkData, setMagicLinkData] = useState(null);
@@ -1700,52 +1700,11 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                     </div>
                   </Section>
                   
-                  <Section title="County-Level Shipping Rates (Kenya)" subtitle="Configure custom delivery pricing per county. Set to 0 for free delivery." icon={<FaTruck />} accent="#10b981">
-                    <div style={{ marginBottom: '1rem' }}>
-                      <input 
-                        type="text" 
-                        className="st-input" 
-                        placeholder="🔍 Search counties..." 
-                        value={countySearch} 
-                        onChange={e => setCountySearch(e.target.value)} 
-                        style={{ maxWidth: '400px' }}
-                      />
-                    </div>
-                    
-                    <div className="st-county-scroll-grid" style={{ maxHeight: '380px', overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '0.75rem', paddingRight: '0.5rem', border: '1px solid var(--border-glass)', borderRadius: '12px', padding: '1rem', background: 'rgba(0,0,0,0.1)' }}>
-                      {(s.countyShipping || [])
-                        .filter(item => item.county.toLowerCase().includes(countySearch.toLowerCase()))
-                        .map(item => (
-                          <div key={item.county} style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', padding: '0.5rem', background: 'rgba(255,255,255,0.02)', borderRadius: '8px', border: '1px solid var(--border-glass)' }}>
-                            <span style={{ fontSize: '0.85rem', fontWeight: '700', color: 'var(--text-main)' }}>{item.county}</span>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                              <input
-                                type="number"
-                                className="st-input"
-                                style={{ height: '32px', fontSize: '0.8rem', padding: '0.25rem 0.5rem' }}
-                                value={item.price !== undefined ? item.price : 500}
-                                onChange={e => {
-                                  const val = e.target.value;
-                                  setSettings(prev => {
-                                    const updatedList = (prev.countyShipping || []).map(c => 
-                                      c.county === item.county ? { ...c, price: val === '' ? 0 : parseInt(val) } : c
-                                    );
-                                    return { ...prev, countyShipping: updatedList };
-                                  });
-                                }}
-                                min="0"
-                              />
-                              <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>KES</span>
-                            </div>
-                          </div>
-                        ))
-                      }
-                      {(s.countyShipping || []).filter(item => item.county.toLowerCase().includes(countySearch.toLowerCase())).length === 0 && (
-                        <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '2rem', color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-                          No matching counties found.
-                        </div>
-                      )}
-                    </div>
+                  <Section title="Delivery Pricing (Kenya)" subtitle="Set default county fees and optional sub-county or town rates. Set to 0 for free delivery." icon={<FaTruck />} accent="#10b981">
+                    <DeliveryPricingSection
+                      countyShipping={s.countyShipping || []}
+                      onChange={(updatedList) => setSettings(prev => ({ ...prev, countyShipping: updatedList }))}
+                    />
                   </Section>
 
                   <Section title="Payment Methods" subtitle="Enable the payment options customers can use at checkout" icon={<FaCreditCard />} accent="#D4AF37">

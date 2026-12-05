@@ -33,6 +33,7 @@ export const validateCheckoutDetails = asyncHandler(async (req, res) => {
     phone = '',
     name = '',
     county = '',
+    subCounty = '',
     town = '',
     address = '',
     email = '',
@@ -60,11 +61,11 @@ export const validateCheckoutDetails = asyncHandler(async (req, res) => {
     if (!String(county || '').trim()) {
       fieldErrors.county = 'Choose a delivery county.';
     }
-    if (!String(town || '').trim()) {
-      fieldErrors.town = 'Choose an area or town.';
+    if (!String(subCounty || '').trim()) {
+      fieldErrors.subCounty = 'Choose a sub-county.';
     }
-    if (!String(address || '').trim() || String(address).trim().length < 3) {
-      fieldErrors.address = 'Enter your delivery address or landmark.';
+    if (!String(town || '').trim()) {
+      fieldErrors.town = 'Choose a town.';
     }
     if (email && String(email).trim() && !sanitizeEmail(email)) {
       fieldErrors.email = 'Enter a valid email address or leave it blank.';
@@ -88,6 +89,7 @@ export const validateCheckoutDetails = asyncHandler(async (req, res) => {
     const totals = await computeTotals({
       cartItems: rawCartItems,
       county: String(county || '').trim(),
+      subCounty: String(subCounty || '').trim(),
       town: String(town || '').trim(),
       promoCode: String(promoCode || '').trim(),
       clientDisplayedTotal
@@ -97,8 +99,8 @@ export const validateCheckoutDetails = asyncHandler(async (req, res) => {
       normalizedPhone &&
       String(name || '').trim().length >= 2 &&
       String(county || '').trim() &&
+      String(subCounty || '').trim() &&
       String(town || '').trim() &&
-      String(address || '').trim().length >= 3 &&
       Object.keys(fieldErrors).length === 0
     );
 
@@ -117,6 +119,7 @@ export const validateCheckoutDetails = asyncHandler(async (req, res) => {
       },
       shipping: {
         county: String(county || '').trim(),
+        subCounty: String(subCounty || '').trim(),
         town: String(town || '').trim(),
         address: String(address || '').trim()
       },
@@ -171,6 +174,7 @@ export const saveCheckoutDraft = asyncHandler(async (req, res) => {
     phone: normalizedPhone,
     name: String(body.name || '').trim().slice(0, 120),
     county: String(body.county || '').trim().slice(0, 80),
+    subCounty: String(body.subCounty || '').trim().slice(0, 100),
     town: String(body.town || '').trim().slice(0, 120),
     address: String(body.address || '').trim().slice(0, 300),
     contactConsent,
@@ -189,6 +193,7 @@ export const saveCheckoutDraft = asyncHandler(async (req, res) => {
       phone: draft.phone,
       name: draft.name,
       county: draft.county,
+      subCounty: draft.subCounty || '',
       town: draft.town,
       address: draft.address,
       contactConsent: Boolean(draft.contactConsent),
@@ -206,7 +211,7 @@ export const getCheckoutDraft = asyncHandler(async (req, res) => {
     return res.status(200).json({ success: true, data: null });
   }
   const draft = await CheckoutDraft.findOne({ guestTokenHash: identity.guestTokenHash })
-    .select('phone name county town address contactConsent updatedAt -_id')
+    .select('phone name county subCounty town address contactConsent updatedAt -_id')
     .lean();
 
   return res.status(200).json({

@@ -485,6 +485,7 @@ const OrderConfirmation = () => {
                   <form onSubmit={handleReportCode} style={{ marginTop: '12px', display: 'flex', gap: '8px' }}>
                     <input
                       type="text"
+                      className="oc-mpesa-code-input"
                       value={codeInputValue}
                       onChange={(e) => setCodeInputValue(e.target.value.toUpperCase())}
                       placeholder="e.g. QKH7123456"
@@ -494,6 +495,9 @@ const OrderConfirmation = () => {
                         padding: '8px 12px',
                         borderRadius: '8px',
                         border: '1.5px solid #F59E0B',
+                        background: '#FFFFFF',
+                        color: '#111827',
+                        caretColor: '#111827',
                         fontSize: '13px',
                         fontFamily: 'monospace',
                         fontWeight: 700,
@@ -552,6 +556,7 @@ const OrderConfirmation = () => {
                   <div style={{ display: 'flex', gap: '8px' }}>
                     <input
                       type="text"
+                      className="oc-mpesa-code-input"
                       value={codeInputValue}
                       onChange={(e) => setCodeInputValue(e.target.value.toUpperCase())}
                       placeholder="e.g. QKH7123456"
@@ -562,6 +567,9 @@ const OrderConfirmation = () => {
                         padding: '8px 12px',
                         borderRadius: '8px',
                         border: '1.5px solid #16A34A',
+                        background: '#FFFFFF',
+                        color: '#111827',
+                        caretColor: '#111827',
                         fontSize: '13px',
                         fontFamily: 'monospace',
                         fontWeight: 700,
