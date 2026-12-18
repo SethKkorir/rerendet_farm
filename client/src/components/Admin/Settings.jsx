@@ -191,7 +191,16 @@ const Settings = () => {
   const [emailTestStatus, setEmailTestStatus] = useState(null); // null | 'testing' | 'ok' | 'fail'
   const [notifyCustomers, setNotifyCustomers] = useState(false);
   const [activeModal, setActiveModal] = useState(null);
-  const [twoFactorForm, setTwoFactorForm] = useState({ password: '' });
+  const [twoFactorState, setTwoFactorState] = useState({
+    step: 'choose', // 'choose' | 'totp_setup' | 'totp_backup' | 'email_enable' | 'disable'
+    loading: false,
+    qrCode: '',
+    secret: '',
+    backupCodes: [],
+    code: '',
+    password: '',
+    error: ''
+  });
 
   // 🛡️ Upgraded Emergency Super Gate States
   const [magicLinkData, setMagicLinkData] = useState(null);
@@ -201,6 +210,11 @@ const Settings = () => {
   const [emergencyLinksHistory, setEmergencyLinksHistory] = useState([]);
   const [loadingEmergencyHistory, setLoadingEmergencyHistory] = useState(false);
   const [magicLinkTimeLeft, setMagicLinkTimeLeft] = useState(null);
+
+  // Developer & Platform Overview State (Super Admin only)
+  const [devOverview, setDevOverview] = useState(null);
+  const [loadingDevOverview, setLoadingDevOverview] = useState(false);
+  const [revokingGlobalSessions, setRevokingGlobalSessions] = useState(false);
 
   // ☕ Brewing Guides & Social Card State
   const [activeBrewMethodId, setActiveBrewMethodId] = useState('french-press');
@@ -671,21 +685,80 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
     showAlert('Loaded default coffee policy template!', 'success');
   };
 
-  // ── Nav tabs ──
-  const TABS = [
-    { id: 'store', icon: <FaStore />, label: 'Store Info' },
-    { id: 'hero', icon: <FaBolt />, label: 'Hero / Landing' },
-    { id: 'hours', icon: <FaClock />, label: 'Business Hours' },
-    { id: 'payment', icon: <FaCreditCard />, label: 'Payment' },
-    { id: 'email', icon: <FaEnvelope />, label: 'Email / SMTP' },
-    { id: 'notifications', icon: <FaBell />, label: 'Notifications' },
+  const fetchDevOverview = async () => {
+    if (!isSuperAdmin || !token) return;
+    setLoadingDevOverview(true);
+    try {
+      const res = await fetch('/api/admin/sessions/developer-overview', {
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (res.ok && data.success) setDevOverview(data.data);
+    } catch { } finally {
+      setLoadingDevOverview(false);
+    }
+  };
+
+  const handleRevokeAllAdminSessionsGlobal = async () => {
+    if (!window.confirm('Revoke ALL active sessions across EVERY admin account (except your current session)? All other admins will be logged out immediately.')) return;
+    setRevokingGlobalSessions(true);
+    try {
+      const res = await fetch('/api/admin/sessions/global/all', {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ includeSelf: false })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.message || 'Failed to revoke sessions');
+      showNotification(data.message || 'All other admin sessions revoked', 'success');
+      fetchDevOverview();
+    } catch (e) {
+      showNotification(e.message || 'Failed to revoke sessions', 'error');
+    } finally {
+      setRevokingGlobalSessions(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'developer' && isSuperAdmin) {
+      fetchDevOverview();
+    }
+  }, [activeTab, isSuperAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Nav tabs (Super Admin sees platform/developer tabs; Business Admins see only allowed business tabs) ──
+  const ALL_TABS = [
+    { id: 'store', icon: <FaStore />, label: 'Store Info', adminControllable: true },
+    { id: 'hero', icon: <FaBolt />, label: 'Hero / Landing', adminControllable: true },
+    { id: 'hours', icon: <FaClock />, label: 'Business Hours', adminControllable: true },
+    { id: 'payment', icon: <FaCreditCard />, label: 'Payment', superAdminOnly: true },
+    { id: 'email', icon: <FaEnvelope />, label: 'Email / SMTP', superAdminOnly: true },
+    { id: 'notifications', icon: <FaBell />, label: 'Notifications', adminControllable: true },
     { id: 'security', icon: <FaShieldAlt />, label: 'Security' },
-    { id: 'seo', icon: <FaGlobe />, label: 'SEO' },
-    { id: 'policies', icon: <FaFileAlt />, label: 'Policies' },
-    { id: 'about', icon: <FaImage />, label: 'About Section' },
-    { id: 'brewguides', icon: <FaMugHot />, label: 'Brewing Guides' },
-    { id: 'maintenance', icon: <FaTools />, label: 'Maintenance' },
+    { id: 'seo', icon: <FaGlobe />, label: 'SEO', adminControllable: true },
+    { id: 'policies', icon: <FaFileAlt />, label: 'Policies', adminControllable: true },
+    { id: 'about', icon: <FaImage />, label: 'About Section', adminControllable: true },
+    { id: 'brewguides', icon: <FaMugHot />, label: 'Brewing Guides', adminControllable: true },
+    { id: 'maintenance', icon: <FaTools />, label: 'Maintenance', superAdminOnly: true },
+    { id: 'developer', icon: <FaCog />, label: 'Developer & Access', superAdminOnly: true },
   ];
+
+  const TABS = ALL_TABS.filter((tab) => {
+    if (tab.superAdminOnly) return isSuperAdmin;
+    if (!isSuperAdmin && tab.adminControllable) {
+      const vis = settings?.adminVisibility || {};
+      return vis[tab.id] !== false;
+    }
+    return true;
+  });
+
+  // Ensure a business admin never stays on a restricted/hidden tab
+  useEffect(() => {
+    if (TABS.length > 0 && !TABS.some(t => t.id === activeTab)) {
+      setActiveTab(TABS[0].id);
+    }
+  }, [isSuperAdmin, settings?.adminVisibility, activeTab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const hasUnsaved = JSON.stringify(settings) !== JSON.stringify(savedSettings);
 
@@ -838,8 +911,13 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
 
   // ── Security ──
   const handleChangePassword = async () => {
+    const minLen = Math.max(6, Number(settings?.security?.passwordMinLength) || 8);
     if (passwordForm.new !== passwordForm.confirm) { showNotification('Passwords do not match', 'error'); return; }
-    if (passwordForm.new.length < 8) { showNotification('Minimum 8 characters', 'error'); return; }
+    if (passwordForm.new.length < minLen) { showNotification(`Minimum ${minLen} characters required`, 'error'); return; }
+    if (settings?.security?.passwordRequireSpecial && !/[!@#$%^&*(),.?":{}|<>_\-+=\[\]\\\/~`]/.test(passwordForm.new)) {
+      showNotification('Password must contain at least one special character (!@#$…)', 'error');
+      return;
+    }
     try {
       await changeUserPassword({ currentPassword: passwordForm.current, newPassword: passwordForm.new });
       setActiveModal(null); setPasswordForm({ current: '', new: '', confirm: '' });
@@ -847,18 +925,190 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
     } catch { }
   };
 
-  const handleToggle2FA = async () => {
+  const openTwoFactorModal = () => {
+    setTwoFactorState({
+      step: user?.twoFactorEnabled ? 'disable' : 'choose',
+      loading: false,
+      qrCode: '',
+      secret: '',
+      backupCodes: [],
+      code: '',
+      password: '',
+      error: ''
+    });
+    setActiveModal('twoFactor');
+  };
+
+  const closeTwoFactorModal = (shouldReload = false) => {
+    setActiveModal(null);
+    setTwoFactorState({
+      step: 'choose',
+      loading: false,
+      qrCode: '',
+      secret: '',
+      backupCodes: [],
+      code: '',
+      password: '',
+      error: ''
+    });
+    if (shouldReload) window.location.reload();
+  };
+
+  const handleStartTotpSetup = async () => {
+    setTwoFactorState(prev => ({ ...prev, loading: true, error: '' }));
+    try {
+      const res = await fetch('/api/auth/2fa/setup', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.message || 'Failed to initialize authenticator setup');
+      setTwoFactorState(prev => ({
+        ...prev,
+        step: 'totp_setup',
+        loading: false,
+        qrCode: data.data?.qrCode || '',
+        secret: data.data?.secret || '',
+        backupCodes: data.data?.backupCodes || [],
+        code: '',
+        error: ''
+      }));
+    } catch (e) {
+      setTwoFactorState(prev => ({ ...prev, loading: false, error: e.message || 'Failed to start 2FA setup' }));
+    }
+  };
+
+  const handleConfirmTotpSetup = async () => {
+    const cleanCode = (twoFactorState.code || '').replace(/\D/g, '');
+    if (cleanCode.length !== 6) {
+      setTwoFactorState(prev => ({ ...prev, error: 'Enter the 6-digit code from your authenticator app' }));
+      return;
+    }
+    setTwoFactorState(prev => ({ ...prev, loading: true, error: '' }));
+    try {
+      const res = await fetch('/api/auth/2fa/confirm', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ code: cleanCode })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.message || 'Invalid verification code');
+      showNotification('Two-step verification enabled!', 'success');
+      if (twoFactorState.backupCodes.length > 0) {
+        setTwoFactorState(prev => ({ ...prev, step: 'totp_backup', loading: false, error: '' }));
+      } else {
+        closeTwoFactorModal(true);
+      }
+    } catch (e) {
+      setTwoFactorState(prev => ({ ...prev, loading: false, error: e.message || 'Verification failed' }));
+    }
+  };
+
+  const handleEnableEmail2FA = async () => {
+    if (!twoFactorState.password) {
+      setTwoFactorState(prev => ({ ...prev, error: 'Enter your current password to confirm' }));
+      return;
+    }
+    setTwoFactorState(prev => ({ ...prev, loading: true, error: '' }));
     try {
       const res = await fetch('/api/auth/toggle-2fa', {
         method: 'PUT',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: !user?.twoFactorEnabled, password: twoFactorForm.password })
+        credentials: 'include',
+        body: JSON.stringify({ enabled: true, password: twoFactorState.password })
       });
       const data = await res.json();
-      if (data.success) { showNotification(data.message, 'success'); window.location.reload(); }
-      else showNotification(data.message || 'Failed', 'error');
-    } catch { showNotification('Failed to toggle 2FA', 'error'); }
-    setActiveModal(null); setTwoFactorForm({ password: '' });
+      if (!res.ok || !data.success) throw new Error(data.message || 'Failed to enable email 2FA');
+      showNotification(data.message || 'Email two-step verification enabled', 'success');
+      closeTwoFactorModal(true);
+    } catch (e) {
+      setTwoFactorState(prev => ({ ...prev, loading: false, error: e.message || 'Failed to enable 2FA' }));
+    }
+  };
+
+  const handleDisable2FA = async () => {
+    if (!twoFactorState.password) {
+      setTwoFactorState(prev => ({ ...prev, error: 'Enter your current password to confirm' }));
+      return;
+    }
+    setTwoFactorState(prev => ({ ...prev, loading: true, error: '' }));
+    try {
+      const endpoint = user?.hasTotp ? '/api/auth/2fa/disable' : '/api/auth/toggle-2fa';
+      const method = user?.hasTotp ? 'POST' : 'PUT';
+      const body = user?.hasTotp
+        ? { password: twoFactorState.password }
+        : { enabled: false, password: twoFactorState.password };
+
+      const res = await fetch(endpoint, {
+        method,
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.message || 'Failed to disable 2FA');
+      showNotification(data.message || 'Two-factor authentication disabled', 'success');
+      closeTwoFactorModal(true);
+    } catch (e) {
+      setTwoFactorState(prev => ({ ...prev, loading: false, error: e.message || 'Failed to disable 2FA' }));
+    }
+  };
+
+  const handleRegenerateBackupCodes = async () => {
+    if (!twoFactorState.password) {
+      setTwoFactorState(prev => ({ ...prev, error: 'Enter your current password to regenerate backup codes' }));
+      return;
+    }
+    setTwoFactorState(prev => ({ ...prev, loading: true, error: '' }));
+    try {
+      const res = await fetch('/api/auth/2fa/regenerate-backup-codes', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ password: twoFactorState.password })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.message || 'Failed to regenerate backup codes');
+      showNotification('New backup codes generated. Previous codes are invalidated.', 'success');
+      setTwoFactorState(prev => ({
+        ...prev,
+        step: 'totp_backup',
+        loading: false,
+        backupCodes: data.data?.backupCodes || [],
+        password: '',
+        error: ''
+      }));
+    } catch (e) {
+      setTwoFactorState(prev => ({ ...prev, loading: false, error: e.message || 'Failed to regenerate backup codes' }));
+    }
+  };
+
+  const handleCopyBackupCodes = () => {
+    if (!twoFactorState.backupCodes.length) return;
+    navigator.clipboard.writeText(twoFactorState.backupCodes.join('\n'));
+    showNotification('Backup codes copied to clipboard', 'success');
+  };
+
+  const handleDownloadBackupCodes = () => {
+    if (!twoFactorState.backupCodes.length) return;
+    const content = [
+      'Rerendet Coffee — Admin 2FA Backup Recovery Codes',
+      `Account: ${user?.email || ''}`,
+      `Generated: ${new Date().toISOString()}`,
+      '',
+      'Each code can only be used once. Store them in a safe place.',
+      '',
+      ...twoFactorState.backupCodes
+    ].join('\n');
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'rerendet-admin-2fa-backup-codes.txt';
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleDeleteAccount = async () => {
@@ -1034,32 +1284,6 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                         placeholder="Hi Rerendet Coffee! I am browsing your online store and have a question." 
                       />
                     </div>
-                    <div className="st-grid-2" style={{ marginTop: '1rem' }}>
-                      <Input 
-                        label="Instagram Profile Link" 
-                        value={s.seo?.social?.instagram || ''} 
-                        onChange={v => setNested('seo', 'social', 'instagram', v)} 
-                        placeholder="https://www.instagram.com/rerendetcoffee" 
-                      />
-                      <Input 
-                        label="Facebook Page Link" 
-                        value={s.seo?.social?.facebook || ''} 
-                        onChange={v => setNested('seo', 'social', 'facebook', v)} 
-                        placeholder="https://facebook.com/rerendetcoffee" 
-                      />
-                      <Input 
-                        label="Twitter / X Profile Link" 
-                        value={s.seo?.social?.twitter || ''} 
-                        onChange={v => setNested('seo', 'social', 'twitter', v)} 
-                        placeholder="https://twitter.com/rerendetcoffee" 
-                      />
-                      <Input 
-                        label="TikTok Profile Link" 
-                        value={s.seo?.social?.tiktok || ''} 
-                        onChange={v => setNested('seo', 'social', 'tiktok', v)} 
-                        placeholder="https://tiktok.com/@rerendetcoffee" 
-                      />
-                    </div>
                   </Section>
 
                   <Section title="Store Logo" subtitle="Displayed in the navigation and emails" icon={<FaImage />} accent="#3b82f6">
@@ -1139,15 +1363,15 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                       </div>
                       <div className="st-field">
                         <label className="st-label"><FaInstagram style={{ color: '#e1306c' }} /> Instagram</label>
-                        <input className="st-input" value={s.seo?.social?.instagram || ''} onChange={e => setNested('seo', 'social', 'instagram', e.target.value)} placeholder="https://instagram.com/rerendetcoffee" />
+                        <input className="st-input" value={s.seo?.social?.instagram || ''} onChange={e => setNested('seo', 'social', 'instagram', e.target.value)} placeholder="https://www.instagram.com/rerendetcoffee" />
                       </div>
                       <div className="st-field">
                         <label className="st-label"><FaTwitter style={{ color: '#1da1f2' }} /> Twitter / X</label>
                         <input className="st-input" value={s.seo?.social?.twitter || ''} onChange={e => setNested('seo', 'social', 'twitter', e.target.value)} placeholder="https://twitter.com/rerendetcoffee" />
                       </div>
                       <div className="st-field">
-                        <label className="st-label"><FaWhatsapp style={{ color: '#25d366' }} /> WhatsApp</label>
-                        <input className="st-input" value={s.seo?.social?.whatsapp || ''} onChange={e => setNested('seo', 'social', 'whatsapp', e.target.value)} placeholder="https://wa.me/254705684894" />
+                        <label className="st-label">TikTok</label>
+                        <input className="st-input" value={s.seo?.social?.tiktok || ''} onChange={e => setNested('seo', 'social', 'tiktok', e.target.value)} placeholder="https://tiktok.com/@rerendetcoffee" />
                       </div>
                     </div>
                   </Section>
@@ -1561,7 +1785,7 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                       <ToggleRow
                         label="Enable Celebratory & Seasonal Atmosphere"
                         description="Master switch to display falling snow, celebration fireworks, celebratory confetti, and festive announcement banners on the storefront."
-                        checked={s.features?.seasonalEffects?.enabled ?? false}
+                        checked={s.features?.seasonalEffects?.enabled ?? true}
                         onChange={v => setNested('features', 'seasonalEffects', 'enabled', v)}
                       />
                       <Field label="Active Festive Theme" hint="Choose automatic date detection or force a specific celebration mode">
@@ -1571,9 +1795,9 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                           onChange={e => setNested('features', 'seasonalEffects', 'theme', e.target.value)}
                         >
                           <option value="auto">🌟 Automatic (Date-based: Christmas in Dec, New Year in Jan)</option>
-                          <option value="christmas">❄️ Christmas Falling Snow & Holiday Banner (🎄 Active)</option>
-                          <option value="newyear">✨ New Year Champagne Gold Confetti (🥂 Active)</option>
-                          <option value="fireworks">🎆 Vibrant Celebration Fireworks & Confetti (🎉 Active)</option>
+                          <option value="christmas">🎄 Christmas (Santa Hat Logo, Trees, String Lights &amp; Falling Snow)</option>
+                          <option value="newyear">🎆 New Year (Popping Fireworks, Gold Sparkles &amp; Banner)</option>
+                          <option value="fireworks">🎆 Vibrant Celebration Fireworks &amp; Confetti</option>
                         </select>
                       </Field>
                     </div>
@@ -1615,7 +1839,7 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                         className="btn-outline"
                         style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', padding: '6px 14px' }}
                       >
-                        <FaSnowflake style={{ color: '#60a5fa' }} /> Test Christmas Snow
+                        <FaSnowflake style={{ color: '#60a5fa' }} /> Test Christmas (Hat, Trees, Lights &amp; Snow)
                       </a>
                       <a
                         href="/?theme=fireworks"
@@ -1633,7 +1857,7 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                         className="btn-outline"
                         style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', padding: '6px 14px' }}
                       >
-                        <FaGift style={{ color: '#D4AF37' }} /> Test New Year Confetti
+                        <FaGift style={{ color: '#D4AF37' }} /> Test New Year Fireworks
                       </a>
                     </div>
                   </Section>
@@ -1682,7 +1906,7 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
               {/* ════════════════════════════════
                   PAYMENT
                ════════════════════════════════ */}
-              {activeTab === 'payment' && (
+              {activeTab === 'payment' && isSuperAdmin && (
                 <>
                   <Section title="Currency & Pricing" subtitle="Configure how prices and taxes are displayed" icon={<FaMoneyBillWave />} accent="#10b981">
                     <div className="st-grid-2">
@@ -1783,7 +2007,7 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
               {/* ════════════════════════════════
                   EMAIL / SMTP
                ════════════════════════════════ */}
-              {activeTab === 'email' && (
+              {activeTab === 'email' && isSuperAdmin && (
                 <>
                   <Section title="SMTP Configuration" subtitle="Configure your outgoing mail server for transactional emails" icon={<FaEnvelope />} accent="#3b82f6">
                     <div className="st-email-status-bar">
@@ -1887,9 +2111,15 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                         </div>
                         <div className="st-sec-body">
                           <strong>Two-Factor Authentication</strong>
-                          <span>{user?.twoFactorEnabled ? '✅ Your account is protected with 2FA' : 'Add an extra layer of security to your account'}</span>
+                          <span>
+                            {user?.twoFactorEnabled
+                              ? (user?.hasTotp
+                                ? 'Protected with Authenticator App (6-digit code)'
+                                : 'Protected with Email Verification Code')
+                              : 'Add an extra layer of security to your account'}
+                          </span>
                         </div>
-                        <Toggle checked={user?.twoFactorEnabled || false} onChange={() => setActiveModal('twoFactor')} />
+                        <Toggle checked={user?.twoFactorEnabled || false} onChange={openTwoFactorModal} />
                       </div>
 
                       {/* Delete */}
@@ -1908,17 +2138,19 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                     </div>
                   </Section>
 
-                  <Section title="System Security Policies" subtitle="Enforce security rules for all admin accounts" icon={<FaShieldAlt />} accent="#6b7280">
-                    <div className="st-toggle-list">
-                      <ToggleRow label="Require 2FA for All Admins" description="All admin users must set up 2FA before logging in" checked={s.security?.require2FA} onChange={v => set('security', 'require2FA', v)} />
-                      <ToggleRow label="Require Special Characters in Passwords" description="Passwords must contain at least one special character (!@#$…)" checked={s.security?.passwordRequireSpecial} onChange={v => set('security', 'passwordRequireSpecial', v)} />
-                    </div>
-                    <div className="st-grid-2" style={{ marginTop: '1.25rem' }}>
-                      <Input type="number" label="Session Timeout (hours)" hint="Admins are logged out after this many inactive hours" value={s.security?.sessionTimeout} onChange={v => set('security', 'sessionTimeout', parseInt(v))} min="1" max="168" />
-                      <Input type="number" label="Max Login Attempts" hint="Account locks after this many failed attempts" value={s.security?.maxLoginAttempts} onChange={v => set('security', 'maxLoginAttempts', parseInt(v))} min="1" max="10" />
-                      <Input type="number" label="Minimum Password Length" hint="Recommended: 10+" value={s.security?.passwordMinLength} onChange={v => set('security', 'passwordMinLength', parseInt(v))} min="6" max="32" />
-                    </div>
-                  </Section>
+                  {isSuperAdmin && (
+                    <Section title="System Security Policies" subtitle="Enforce security rules for all admin accounts (Super Admin only)" icon={<FaShieldAlt />} accent="#6b7280">
+                      <div className="st-toggle-list">
+                        <ToggleRow label="Require 2FA for All Admins" description="All admin users must set up 2FA before logging in" checked={s.security?.require2FA} onChange={v => set('security', 'require2FA', v)} />
+                        <ToggleRow label="Require Special Characters in Passwords" description="Passwords must contain at least one special character (!@#$…)" checked={s.security?.passwordRequireSpecial} onChange={v => set('security', 'passwordRequireSpecial', v)} />
+                      </div>
+                      <div className="st-grid-2" style={{ marginTop: '1.25rem' }}>
+                        <Input type="number" label="Session Timeout (hours)" hint="Admins are logged out after this many inactive hours" value={s.security?.sessionTimeout} onChange={v => set('security', 'sessionTimeout', parseInt(v))} min="1" max="168" />
+                        <Input type="number" label="Max Login Attempts" hint="Account locks after this many failed attempts" value={s.security?.maxLoginAttempts} onChange={v => set('security', 'maxLoginAttempts', parseInt(v))} min="1" max="10" />
+                        <Input type="number" label="Minimum Password Length" hint="Recommended: 10+" value={s.security?.passwordMinLength} onChange={v => set('security', 'passwordMinLength', parseInt(v))} min="6" max="32" />
+                      </div>
+                    </Section>
+                  )}
                 </>
               )}
 
@@ -2828,7 +3060,7 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
               {/* ════════════════════════════════
                   MAINTENANCE
                ════════════════════════════════ */}
-              {activeTab === 'maintenance' && (
+              {activeTab === 'maintenance' && isSuperAdmin && (
                 <Section title="Maintenance Mode" subtitle="Temporarily take your storefront offline for visitors" icon={<FaTools />} accent="#ef4444">
                   <div className="st-maintenance-toggle-row">
                     <div className="st-maintenance-toggle-info">
@@ -3133,6 +3365,109 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
                 </Section>
               )}
 
+              {/* ════════════════════════════════
+                  DEVELOPER & ACCESS (Super Admin Only)
+               ════════════════════════════════ */}
+              {activeTab === 'developer' && isSuperAdmin && (
+                <>
+                  <Section
+                    title="Platform & Developer Info"
+                    subtitle="Live runtime status, active sessions, and platform configuration (Super Admin only)"
+                    icon={<FaCog />}
+                    accent="#D4AF37"
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '0.85rem' }}>
+                      <button type="button" className="btn-outline" onClick={fetchDevOverview} disabled={loadingDevOverview}>
+                        <FaSync className={loadingDevOverview ? 'st-spin' : ''} /> Refresh
+                      </button>
+                    </div>
+                    <div className="st-grid-2">
+                      <div className="st-sec-card">
+                        <div className="st-sec-body">
+                          <strong>Environment / Runtime</strong>
+                          <span>{devOverview ? `${devOverview.environment} · Node ${devOverview.nodeVersion} · ${devOverview.memoryMb} MB RSS` : 'Loading…'}</span>
+                        </div>
+                      </div>
+                      <div className="st-sec-card">
+                        <div className="st-sec-body">
+                          <strong>Database &amp; Maintenance</strong>
+                          <span>{devOverview ? `MongoDB: ${devOverview.dbStatus} · Maintenance: ${devOverview.maintenanceEnabled ? 'ON' : 'OFF'}` : 'Loading…'}</span>
+                        </div>
+                      </div>
+                      <div className="st-sec-card">
+                        <div className="st-sec-body">
+                          <strong>Admin Accounts &amp; Sessions</strong>
+                          <span>
+                            {devOverview
+                              ? `${devOverview.adminCounts?.superAdmins || 0} Super Admin · ${devOverview.adminCounts?.admins || 0} Admin · ${devOverview.activeAdminSessionsCount || 0} active sessions`
+                              : 'Loading…'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="st-sec-card">
+                        <div className="st-sec-body">
+                          <strong>Integrations &amp; Lockouts</strong>
+                          <span>
+                            {devOverview
+                              ? `M-Pesa: ${devOverview.mpesaConfigured ? 'Configured' : 'Not set'} · Email: ${devOverview.emailConfigured ? 'Configured' : 'Not set'} · Locked: ${devOverview.adminCounts?.lockedAccounts || 0}`
+                              : 'Loading…'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </Section>
+
+                  <Section
+                    title="Global Admin Session Control"
+                    subtitle="Force-sign out all other administrator accounts across all devices immediately"
+                    icon={<FaSignOutAlt />}
+                    accent="#ef4444"
+                  >
+                    <div className="st-sec-card danger">
+                      <div className="st-sec-body">
+                        <strong>Revoke All Admin Sessions</strong>
+                        <span>Immediately invalidates active tokens and sessions for every other admin account and logs the event to the Audit Trail.</span>
+                      </div>
+                      <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn-outline"
+                          onClick={() => navigate('/admin/logs?tab=sessions')}
+                        >
+                          <FaUserShield /> View Sessions
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-outline danger"
+                          onClick={handleRevokeAllAdminSessionsGlobal}
+                          disabled={revokingGlobalSessions}
+                        >
+                          <FaSignOutAlt /> {revokingGlobalSessions ? 'Revoking…' : 'Revoke All Admin Sessions'}
+                        </button>
+                      </div>
+                    </div>
+                  </Section>
+
+                  <Section
+                    title="Admin Settings Visibility"
+                    subtitle="Choose which Settings tabs business admins can see. Maintenance, Payment Gateways, Email/SMTP, and System Security Policies are always locked to Super Admin."
+                    icon={<FaShieldAlt />}
+                    accent="#3b82f6"
+                  >
+                    <div className="st-toggle-list">
+                      <ToggleRow label="Store Info" description="Allow business admins to view and edit store name, contact info, and logo" checked={s.adminVisibility?.store !== false} onChange={v => set('adminVisibility', 'store', v)} />
+                      <ToggleRow label="Hero / Landing" description="Allow business admins to edit homepage hero banner and copy" checked={s.adminVisibility?.hero !== false} onChange={v => set('adminVisibility', 'hero', v)} />
+                      <ToggleRow label="Business Hours" description="Allow business admins to update store opening hours" checked={s.adminVisibility?.hours !== false} onChange={v => set('adminVisibility', 'hours', v)} />
+                      <ToggleRow label="Notifications" description="Allow business admins to manage order & customer notification toggles" checked={s.adminVisibility?.notifications !== false} onChange={v => set('adminVisibility', 'notifications', v)} />
+                      <ToggleRow label="SEO" description="Allow business admins to edit meta titles, descriptions, and search preview" checked={s.adminVisibility?.seo !== false} onChange={v => set('adminVisibility', 'seo', v)} />
+                      <ToggleRow label="Policies" description="Allow business admins to edit Privacy, Terms, Refund, and Shipping policies" checked={s.adminVisibility?.policies !== false} onChange={v => set('adminVisibility', 'policies', v)} />
+                      <ToggleRow label="About Section" description="Allow business admins to edit the About story and imagery" checked={s.adminVisibility?.about !== false} onChange={v => set('adminVisibility', 'about', v)} />
+                      <ToggleRow label="Brewing Guides" description="Allow business admins to manage brewing guides" checked={s.adminVisibility?.brewguides !== false} onChange={v => set('adminVisibility', 'brewguides', v)} />
+                    </div>
+                  </Section>
+                </>
+              )}
+
             </motion.div>
           </AnimatePresence>
         </div>
@@ -3186,22 +3521,245 @@ Rerendet Farm strictly respects your personal privacy and complies with the Keny
       <AnimatePresence>
         {activeModal === 'twoFactor' && (
           <motion.div className="modal-overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-            <motion.div className="modal-content" initial={{ scale: 0.95 }} animate={{ scale: 1 }} exit={{ scale: 0.95 }}>
+            <motion.div className="modal-content st-2fa-modal" initial={{ scale: 0.95 }} animate={{ scale: 1 }} exit={{ scale: 0.95 }}>
               <div className="modal-header">
-                <h3><FaUserShield /> {user?.twoFactorEnabled ? 'Disable' : 'Enable'} Two-Factor Auth</h3>
-                <button className="close-btn" onClick={() => setActiveModal(null)}><FaTimes /></button>
+                <h3>
+                  <FaUserShield />
+                  {twoFactorState.step === 'disable'
+                    ? 'Manage Two-Step Verification'
+                    : twoFactorState.step === 'totp_setup'
+                      ? 'Set Up Authenticator App'
+                      : twoFactorState.step === 'totp_backup'
+                        ? 'Save Backup Recovery Codes'
+                        : twoFactorState.step === 'email_enable'
+                          ? 'Enable Email Verification Code'
+                          : 'Set Up Two-Step Verification'}
+                </h3>
+                <button className="close-btn" onClick={() => closeTwoFactorModal(twoFactorState.step === 'totp_backup')}><FaTimes /></button>
               </div>
+
               <div className="modal-body">
-                <p>{user?.twoFactorEnabled ? 'Disabling 2FA will remove the extra security layer from your account.' : 'Enabling 2FA will require a verification code each time you log in.'} Enter your password to confirm.</p>
-                <Field label="Current Password">
-                  <input className="st-input" type="password" value={twoFactorForm.password} onChange={e => setTwoFactorForm(p => ({ ...p, password: e.target.value }))} placeholder="Your current password" />
-                </Field>
+                {twoFactorState.error && (
+                  <div className="st-2fa-error">{twoFactorState.error}</div>
+                )}
+
+                {twoFactorState.step === 'choose' && (
+                  <>
+                    <p>Choose how you want to receive your 6-digit verification code when signing in to the admin portal.</p>
+                    <div className="st-2fa-methods">
+                      <button
+                        type="button"
+                        className="st-2fa-method-card"
+                        onClick={handleStartTotpSetup}
+                        disabled={twoFactorState.loading}
+                      >
+                        <div className="st-2fa-method-icon"><FaMobileAlt /></div>
+                        <div className="st-2fa-method-info">
+                          <strong>Authenticator App</strong>
+                          <span>Use Google Authenticator, Authy, or 1Password to generate 6-digit codes.</span>
+                        </div>
+                        <FaChevronRight className="st-2fa-method-arrow" />
+                      </button>
+
+                      <button
+                        type="button"
+                        className="st-2fa-method-card"
+                        onClick={() => setTwoFactorState(prev => ({ ...prev, step: 'email_enable', error: '' }))}
+                        disabled={twoFactorState.loading}
+                      >
+                        <div className="st-2fa-method-icon"><FaEnvelope /></div>
+                        <div className="st-2fa-method-info">
+                          <strong>Email Verification Code</strong>
+                          <span>Receive a 6-digit one-time code at {user?.email || 'your admin email'} on each login.</span>
+                        </div>
+                        <FaChevronRight className="st-2fa-method-arrow" />
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {twoFactorState.step === 'totp_setup' && (
+                  <>
+                    <p>Scan this QR code with your authenticator app, then enter the 6-digit code to confirm.</p>
+                    {twoFactorState.qrCode && (
+                      <div className="st-2fa-qr-wrap">
+                        <img src={twoFactorState.qrCode} alt="2FA QR Code" className="st-2fa-qr-img" />
+                      </div>
+                    )}
+                    {twoFactorState.secret && (
+                      <div className="st-2fa-secret-box">
+                        <span className="st-2fa-secret-label">Manual setup key</span>
+                        <div className="st-2fa-secret-row">
+                          <code>{twoFactorState.secret}</code>
+                          <button
+                            type="button"
+                            className="btn-outline"
+                            onClick={() => {
+                              navigator.clipboard.writeText(twoFactorState.secret);
+                              showNotification('Setup key copied', 'success');
+                            }}
+                          >
+                            <FaCopy /> Copy
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <Field label="6-Digit Verification Code">
+                      <input
+                        className="st-input st-2fa-code-input"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={twoFactorState.code}
+                        onChange={e => setTwoFactorState(p => ({ ...p, code: e.target.value.replace(/\D/g, '').slice(0, 6), error: '' }))}
+                        placeholder="000000"
+                        autoFocus
+                      />
+                    </Field>
+                  </>
+                )}
+
+                {twoFactorState.step === 'totp_backup' && (
+                  <>
+                    <p>Save these single-use backup codes in a secure place. You can use them if you lose access to your authenticator app.</p>
+                    <div className="st-2fa-backup-grid">
+                      {twoFactorState.backupCodes.map((bCode, idx) => (
+                        <code key={idx} className="st-2fa-backup-item">{bCode}</code>
+                      ))}
+                    </div>
+                    <div className="st-2fa-backup-actions">
+                      <button type="button" className="btn-outline" onClick={handleCopyBackupCodes}>
+                        <FaCopy /> Copy All
+                      </button>
+                      <button type="button" className="btn-outline" onClick={handleDownloadBackupCodes}>
+                        <FaDownload /> Download .txt
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {twoFactorState.step === 'email_enable' && (
+                  <>
+                    <p>A 6-digit verification code will be sent to <strong>{user?.email}</strong> each time you log in. Enter your password to confirm.</p>
+                    <Field label="Current Password">
+                      <input
+                        className="st-input"
+                        type="password"
+                        value={twoFactorState.password}
+                        onChange={e => setTwoFactorState(p => ({ ...p, password: e.target.value, error: '' }))}
+                        placeholder="Your current password"
+                        autoFocus
+                      />
+                    </Field>
+                  </>
+                )}
+
+                {twoFactorState.step === 'disable' && (
+                  <>
+                    <p>
+                      Active method: <strong>{user?.hasTotp ? 'Authenticator App' : 'Email Verification Code'}</strong>.
+                      {settings?.security?.require2FA
+                        ? ' Note: System Security Policy currently requires 2FA for all admins, so a code will still be required at login.'
+                        : ' Disabling 2FA will remove the extra verification step from your account.'}
+                    </p>
+                    {!user?.hasTotp && (
+                      <button
+                        type="button"
+                        className="btn-outline"
+                        onClick={handleStartTotpSetup}
+                        disabled={twoFactorState.loading}
+                        style={{ alignSelf: 'flex-start' }}
+                      >
+                        <FaMobileAlt /> Switch to Authenticator App
+                      </button>
+                    )}
+                    <Field label="Current Password">
+                      <input
+                        className="st-input"
+                        type="password"
+                        value={twoFactorState.password}
+                        onChange={e => setTwoFactorState(p => ({ ...p, password: e.target.value, error: '' }))}
+                        placeholder="Enter password to confirm"
+                      />
+                    </Field>
+                    {user?.hasTotp && (
+                      <button
+                        type="button"
+                        className="btn-outline"
+                        onClick={handleRegenerateBackupCodes}
+                        disabled={twoFactorState.loading || !twoFactorState.password}
+                        style={{ alignSelf: 'flex-start' }}
+                      >
+                        <FaKey /> Regenerate Backup Codes
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
+
               <div className="modal-footer">
-                <button className="btn-secondary" onClick={() => setActiveModal(null)}>Cancel</button>
-                <button className="btn-primary" onClick={handleToggle2FA}>
-                  {user?.twoFactorEnabled ? 'Disable 2FA' : 'Enable 2FA'}
-                </button>
+                {twoFactorState.step === 'choose' && (
+                  <button className="btn-secondary" onClick={() => closeTwoFactorModal(false)}>Cancel</button>
+                )}
+
+                {twoFactorState.step === 'totp_setup' && (
+                  <>
+                    <button
+                      className="btn-secondary"
+                      onClick={() => setTwoFactorState(p => ({ ...p, step: user?.twoFactorEnabled ? 'disable' : 'choose', error: '' }))}
+                      disabled={twoFactorState.loading}
+                    >
+                      Back
+                    </button>
+                    <button
+                      className="btn-primary"
+                      onClick={handleConfirmTotpSetup}
+                      disabled={twoFactorState.loading || twoFactorState.code.length !== 6}
+                    >
+                      {twoFactorState.loading ? 'Verifying…' : 'Verify & Enable'}
+                    </button>
+                  </>
+                )}
+
+                {twoFactorState.step === 'totp_backup' && (
+                  <button className="btn-primary" onClick={() => closeTwoFactorModal(true)}>
+                    I Have Saved My Codes
+                  </button>
+                )}
+
+                {twoFactorState.step === 'email_enable' && (
+                  <>
+                    <button
+                      className="btn-secondary"
+                      onClick={() => setTwoFactorState(p => ({ ...p, step: 'choose', error: '' }))}
+                      disabled={twoFactorState.loading}
+                    >
+                      Back
+                    </button>
+                    <button
+                      className="btn-primary"
+                      onClick={handleEnableEmail2FA}
+                      disabled={twoFactorState.loading || !twoFactorState.password}
+                    >
+                      {twoFactorState.loading ? 'Enabling…' : 'Enable Email 2FA'}
+                    </button>
+                  </>
+                )}
+
+                {twoFactorState.step === 'disable' && (
+                  <>
+                    <button className="btn-secondary" onClick={() => closeTwoFactorModal(false)} disabled={twoFactorState.loading}>
+                      Cancel
+                    </button>
+                    <button
+                      className="btn-danger"
+                      onClick={handleDisable2FA}
+                      disabled={twoFactorState.loading || !twoFactorState.password}
+                    >
+                      {twoFactorState.loading ? 'Disabling…' : 'Disable 2FA'}
+                    </button>
+                  </>
+                )}
               </div>
             </motion.div>
           </motion.div>

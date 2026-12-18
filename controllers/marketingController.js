@@ -7,40 +7,84 @@ import Testimonial from '../models/Testimonial.js';
 import sendEmail from '../utils/sendEmail.js';
 import { getNewsletterEmail } from '../utils/emailTemplates.js';
 
-// ─── Helper: build recipient list ───────────────────────────────
+// ─── Helper: build recipient list (excludes opted-out recipients) ─
 const buildRecipientList = async (audience = 'all') => {
+    // Load globally unsubscribed emails once to guarantee exclusion across all audiences
+    const unsubscribedSubs = await Subscriber.find({ isSubscribed: false }).select('email').lean();
+    const optedOutEmails = new Set(unsubscribedSubs.map(s => String(s.email || '').trim().toLowerCase()));
+
+    const filterOptedIn = (list) =>
+        list.filter(item => {
+            const addr = String(item?.email || '').trim().toLowerCase();
+            return addr && !optedOutEmails.has(addr);
+        });
+
     if (audience === 'subscribers') {
-        return Subscriber.find({ isSubscribed: true }).select('email');
+        const subs = await Subscriber.find({ isSubscribed: true }).select('email').lean();
+        return filterOptedIn(subs);
     }
     if (audience === 'customers') {
-        return User.find({ userType: 'customer', isActive: true }).select('email firstName');
+        const customers = await User.find({
+            userType: 'customer',
+            isActive: true,
+            marketingOptOut: { $ne: true }
+        }).select('email firstName').lean();
+        return filterOptedIn(customers);
     }
     if (audience === 'inactive') {
         const thirtyDays = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-        return User.find({ userType: 'customer', lastLogin: { $lt: thirtyDays } }).select('email firstName');
+        const inactive = await User.find({
+            userType: 'customer',
+            lastLogin: { $lt: thirtyDays },
+            marketingOptOut: { $ne: true }
+        }).select('email firstName').lean();
+        return filterOptedIn(inactive);
     }
-    // 'all' = both subscribers + customers (deduplicated by email)
+    // 'all' = both subscribers + customers (deduplicated by email, opted-in only)
     const [subs, customers] = await Promise.all([
-        Subscriber.find({ isSubscribed: true }).select('email'),
-        User.find({ userType: 'customer', isActive: true }).select('email firstName')
+        Subscriber.find({ isSubscribed: true }).select('email').lean(),
+        User.find({
+            userType: 'customer',
+            isActive: true,
+            marketingOptOut: { $ne: true }
+        }).select('email firstName').lean()
     ]);
     const emails = new Map();
-    subs.forEach(s => emails.set(s.email, s));
-    customers.forEach(c => emails.set(c.email, c));
+    subs.forEach(s => {
+        const key = String(s.email || '').trim().toLowerCase();
+        if (key && !optedOutEmails.has(key)) emails.set(key, s);
+    });
+    customers.forEach(c => {
+        const key = String(c.email || '').trim().toLowerCase();
+        if (key && !optedOutEmails.has(key)) emails.set(key, c);
+    });
     return Array.from(emails.values());
 };
 
 // ─── Helper: send in batches ─────────────────────────────────────
-const sendInBatches = async (recipients, subject, html, batchSize = 10) => {
-    let sent = 0, failed = 0;
+const sendInBatches = async (recipients, subject, html, campaignId = null, batchSize = 10) => {
+    let sent = 0, failed = 0, skipped = 0;
     for (let i = 0; i < recipients.length; i += batchSize) {
         const batch = recipients.slice(i, i + batchSize);
         const results = await Promise.allSettled(
-            batch.map(r => sendEmail({ to: r.email, subject, html }))
+            batch.map(r => sendEmail({
+                to: r.email,
+                subject,
+                html,
+                category: 'marketing',
+                campaignId
+            }))
         );
-        results.forEach(r => r.status === 'fulfilled' ? sent++ : failed++);
+        results.forEach(r => {
+            if (r.status === 'fulfilled') {
+                if (r.value?.skipped) skipped++;
+                else sent++;
+            } else {
+                failed++;
+            }
+        });
     }
-    return { sent, failed };
+    return { sent, failed, skipped };
 };
 
 // ─────────────────────────────────────────────────────────────────
@@ -168,7 +212,7 @@ export const sendCampaign = asyncHandler(async (req, res) => {
         const finalHtml = campaign.content.includes('<html') 
             ? campaign.content 
             : getNewsletterEmail(campaign.subject || campaign.title, campaign.content);
-        const { sent, failed } = await sendInBatches(recipients, campaign.subject, finalHtml);
+        const { sent, failed } = await sendInBatches(recipients, campaign.subject, finalHtml, campaign._id);
         campaign.status = 'sent';
         campaign.sentAt = new Date();
         campaign.stats.totalSent = sent;

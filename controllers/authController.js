@@ -14,8 +14,15 @@ const authenticator = {
     return otp.generateURI({ label: email, issuer, secret });
   },
   verify: ({ token, secret }) => {
-    const otp = new OTP({ strategy: 'totp' });
-    return otp.verifySync({ token, secret });
+    try {
+      const cleanToken = String(token || '').replace(/\s+/g, '');
+      if (!cleanToken || !secret) return false;
+      const otp = new OTP({ strategy: 'totp' });
+      const result = otp.verifySync({ token: cleanToken, secret, epochTolerance: 30 });
+      return typeof result === 'boolean' ? result : Boolean(result && result.valid);
+    } catch {
+      return false;
+    }
   }
 };
 import QRCode from 'qrcode';
@@ -487,6 +494,8 @@ const verify2FALogin = asyncHandler(async (req, res) => {
         cart: user.cart || [],
 
         twoFactorEnabled: user.twoFactorEnabled,
+        hasTotp: Boolean(user.twoFactorSecret),
+        passwordChangedAt: user.passwordChangedAt,
         permissions: user.adminPermissions // Crucial for Admin UI
       },
       token: accessToken
@@ -506,8 +515,11 @@ const toggle2FA = asyncHandler(async (req, res) => {
     throw new Error('Incorrect password');
   }
 
-  user.twoFactorEnabled = enabled;
-  await user.save();
+  user.twoFactorEnabled = Boolean(enabled);
+  // Switching to email 2FA or disabling clears any previous TOTP secret so login uses the chosen method
+  user.twoFactorSecret = undefined;
+  user.twoFactorBackupCodes = [];
+  await user.save({ validateBeforeSave: false });
 
   // SEND ALERT
   try {
@@ -1312,6 +1324,26 @@ const updateProfile = asyncHandler(async (req, res) => {
 const changePassword = asyncHandler(async (req, res) => {
   const { currentPassword, newPassword } = req.body;
 
+  // Enforce System Security Password Policies for Admin Accounts
+  const isAdminAccount = req.user && (req.user.userType === 'admin' || req.user.role === 'admin' || req.user.role === 'super-admin');
+  if (isAdminAccount) {
+    try {
+      const sysSettings = await Settings.getSettings();
+      const sec = sysSettings?.security || {};
+      const minLen = Math.max(6, Number(sec.passwordMinLength) || 8);
+      if (!newPassword || newPassword.length < minLen) {
+        res.status(400);
+        throw new Error(`Admin password must be at least ${minLen} characters long.`);
+      }
+      if (sec.passwordRequireSpecial && !/[!@#$%^&*(),.?":{}|<>_\-+=\[\]\\\/~`]/.test(newPassword)) {
+        res.status(400);
+        throw new Error('Admin password must contain at least one special character (!@#$…).');
+      }
+    } catch (policyErr) {
+      if (res.statusCode === 400) throw policyErr;
+    }
+  }
+
   // Validate password strength & breaches securely using zxcvbn + HIBP range API
   const validation = await validatePasswordSecurely(newPassword, req.user ? req.user.email : '');
   if (!validation.isValid) {
@@ -1623,11 +1655,19 @@ const loginAdmin = asyncHandler(async (req, res) => {
   console.log('👑 Admin login attempt:', email);
 
   try {
+    // Load system security policies once for this login attempt
+    let securitySettings = {};
+    try {
+      const sysSettings = await Settings.getSettings();
+      securitySettings = sysSettings?.security || {};
+    } catch { }
+    const maxLoginAttempts = Math.max(1, Number(securitySettings.maxLoginAttempts) || 5);
+
     // Find admin user ONLY
     const user = await User.findOne({
       email,
       userType: 'admin'
-    }).select('+password +adminPermissions +role +isVerified +isActive +loginAttempts +lockUntil +twoFactorEnabled +twoFactorSecret');
+    }).select('+password +adminPermissions +role +isVerified +isActive +loginAttempts +lockUntil +twoFactorEnabled +twoFactorSecret +passwordChangedAt');
 
     if (!user) {
       console.log('❌ Admin not found:', email);
@@ -1702,8 +1742,8 @@ const loginAdmin = asyncHandler(async (req, res) => {
         }).catch(err => console.error('Alert error:', err));
       }
 
-      // Lock after 5 failed attempts — 1 hour
-      if (attempts >= 5) {
+      // Lock after configured max failed attempts — 1 hour
+      if (attempts >= maxLoginAttempts) {
         await User.findByIdAndUpdate(user._id, {
           $set: { lockUntil: Date.now() + (60 * 60 * 1000) }
         });
@@ -1712,7 +1752,7 @@ const loginAdmin = asyncHandler(async (req, res) => {
         import('../utils/securityAlerts.js').then(({ dispatchSecurityAlert }) => {
           dispatchSecurityAlert({
             eventTitle: 'Admin Account Temporarily Locked',
-            eventDescription: `Admin account **${email}** has been locked for 1 hour after exceeding 5 failed password attempts. This is indicative of an active brute force attack.`,
+            eventDescription: `Admin account **${email}** has been locked for 1 hour after exceeding ${maxLoginAttempts} failed password attempts. This is indicative of an active brute force attack.`,
             ipAddress: req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress,
             userAccount: email,
             severity: 'CRITICAL',
@@ -1769,8 +1809,9 @@ const loginAdmin = asyncHandler(async (req, res) => {
 
 
 
-    // Check for 2FA specifically for the admin user
-    if (user.twoFactorEnabled) {
+    // 2FA is MANDATORY for all admin and super_admin accounts
+    const policyRequires2FA = true;
+    if (policyRequires2FA || user.twoFactorEnabled) {
       if (user.twoFactorSecret) {
         // Modern TOTP Flow: generate a 5-minute pre-auth token
         const tempToken = jwt.sign(
@@ -1782,11 +1823,13 @@ const loginAdmin = asyncHandler(async (req, res) => {
           success: true,
           requires2FA: true,
           mfaType: 'totp',
-          tempToken
+          tempToken,
+          email: user.email,
+          policyEnforced: !user.twoFactorEnabled && policyRequires2FA
         });
       }
 
-      // Fallback Legacy Email-based 2FA Flow
+      // Email-based 2-Step Verification Code Flow
       // Reset attempts so fresh 2FA code has full quota
       user.loginAttempts = 0;
       const verificationCode = user.generateVerificationCode();
@@ -1820,7 +1863,8 @@ const loginAdmin = asyncHandler(async (req, res) => {
         message: 'Verification code sent to email',
         requires2FA: true,
         mfaType: 'email',
-        email: user.email
+        email: user.email,
+        policyEnforced: !user.twoFactorEnabled && policyRequires2FA
       });
     }
 
@@ -1849,12 +1893,17 @@ const loginAdmin = asyncHandler(async (req, res) => {
       data: {
         user: {
           id: user._id,
+          _id: user._id,
           email: user.email,
           firstName: user.firstName,
           lastName: user.lastName,
+          userType: user.userType,
           role: user.role,
           permissions: user.adminPermissions,
-          profilePicture: user.profilePicture
+          profilePicture: user.profilePicture,
+          twoFactorEnabled: Boolean(user.twoFactorEnabled),
+          hasTotp: Boolean(user.twoFactorSecret),
+          passwordChangedAt: user.passwordChangedAt
         },
         token: accessToken
       }
@@ -2082,7 +2131,7 @@ const verifyEmail = asyncHandler(async (req, res) => {
 
 // Get current user profile
 const getCurrentUser = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id).populate('cart.product');
+  const user = await User.findById(req.user._id).select('+twoFactorSecret').populate('cart.product');
 
   if (!user) {
     res.status(404);
@@ -2125,7 +2174,8 @@ const getCurrentUser = asyncHandler(async (req, res) => {
     addresses: user.addresses || [],
     wallet: userObj.wallet || {},
     cart: user.cart || [],
-    twoFactorEnabled: user.twoFactorEnabled,
+    twoFactorEnabled: Boolean(user.twoFactorEnabled),
+    hasTotp: Boolean(user.twoFactorSecret),
     passwordChangedAt: user.passwordChangedAt,
     allowPasswordChangeOverride: Boolean(user.allowPasswordChangeOverride)
   };
@@ -2937,6 +2987,18 @@ const unlockUserAccount = asyncHandler(async (req, res) => {
   });
 });
 
+// Hash a 2FA backup recovery code using SHA-256 so raw codes are never stored in the database
+const hashBackupCode = (code) =>
+  crypto.createHash('sha256').update(String(code || '').trim().toUpperCase()).digest('hex');
+
+const generateHashedBackupCodes = (count = 8) => {
+  const rawCodes = Array.from({ length: count }, () =>
+    crypto.randomBytes(5).toString('hex').toUpperCase()
+  );
+  const hashedCodes = rawCodes.map(hashBackupCode);
+  return { rawCodes, hashedCodes };
+};
+
 // @desc    Initiate TOTP 2FA Setup
 // @route   POST /api/auth/2fa/setup
 // @access  Private
@@ -2951,17 +3013,14 @@ const setup2FA = asyncHandler(async (req, res) => {
   const secret = authenticator.generateSecret();
   const otpauthUrl = authenticator.keyuri(user.email, 'Rerendet Coffee', secret);
 
-  // Convert the URI to a premium QR code PNG (base64 Data URL)
+  // Convert the URI to a QR code PNG (base64 Data URL)
   const qrCode = await QRCode.toDataURL(otpauthUrl);
 
-  // Generate 8 premium 10-character cryptographically random backup codes
-  const backupCodes = Array.from({ length: 8 }, () => {
-    return crypto.randomBytes(5).toString('hex').toUpperCase(); // 10 characters
-  });
+  // Generate 8 one-time recovery codes — return raw ONCE, store SHA-256 hashes only
+  const { rawCodes, hashedCodes } = generateHashedBackupCodes(8);
 
-  // Temporarily store the secret and raw backup codes (protected under select: false)
   user.twoFactorSecret = secret;
-  user.twoFactorBackupCodes = backupCodes;
+  user.twoFactorBackupCodes = hashedCodes;
   await user.save({ validateBeforeSave: false });
 
   res.json({
@@ -2969,8 +3028,49 @@ const setup2FA = asyncHandler(async (req, res) => {
     data: {
       secret,
       qrCode,
-      backupCodes
+      backupCodes: rawCodes
     }
+  });
+});
+
+// @desc    Regenerate 2FA Backup Recovery Codes (requires password re-auth)
+// @route   POST /api/auth/2fa/regenerate-backup-codes
+// @access  Private
+const regenerateBackupCodes = asyncHandler(async (req, res) => {
+  const { password } = req.body || {};
+  const user = await User.findById(req.user._id).select('+password +twoFactorEnabled +twoFactorSecret');
+
+  if (!user) {
+    res.status(404);
+    throw new Error('User not found');
+  }
+
+  if (password) {
+    const isMatch = await user.comparePassword(password);
+    if (!isMatch) {
+      res.status(401);
+      throw new Error('Incorrect password');
+    }
+  }
+
+  if (!user.twoFactorEnabled || !user.twoFactorSecret) {
+    res.status(400);
+    throw new Error('Authenticator app 2FA must be active to regenerate backup codes.');
+  }
+
+  const { rawCodes, hashedCodes } = generateHashedBackupCodes(8);
+  user.twoFactorBackupCodes = hashedCodes;
+  await user.save({ validateBeforeSave: false });
+
+  await logActivity(req, '2FA_BACKUP_CODES_REGENERATED', user.email, user._id, {
+    actionCategory: 'security',
+    actorRole: user.role
+  }).catch(() => { });
+
+  res.json({
+    success: true,
+    message: 'New backup recovery codes generated. Previous codes have been invalidated.',
+    data: { backupCodes: rawCodes }
   });
 });
 
@@ -3098,7 +3198,7 @@ const verify2FATOTP = asyncHandler(async (req, res) => {
   }
 
   const user = await User.findById(decoded.tempUserId).select(
-    '+twoFactorSecret +role +userType +isVerified +wallet +shippingInfo +cart +twoFactorEnabled +adminPermissions'
+    '+twoFactorSecret +role +userType +isVerified +wallet +shippingInfo +cart +twoFactorEnabled +adminPermissions +passwordChangedAt'
   );
 
   if (!user || !user.twoFactorEnabled || !user.twoFactorSecret) {
@@ -3113,8 +3213,18 @@ const verify2FATOTP = asyncHandler(async (req, res) => {
   });
 
   if (!isValid) {
-    res.status(400);
-    throw new Error('Invalid verification code');
+    const attempts = (user.loginAttempts || 0) + 1;
+    const update = { $set: { loginAttempts: attempts } };
+    if (attempts >= 5) {
+      update.$set.lockUntil = Date.now() + 60 * 60 * 1000;
+      await logActivity(req, '2FA_LOCKOUT', `Account locked after ${attempts} failed TOTP attempts: ${user.email}`, user._id, {
+        actionCategory: 'security',
+        ip: req.ip
+      }).catch(() => { });
+    }
+    await User.findByIdAndUpdate(user._id, update);
+    res.status(attempts >= 5 ? 423 : 400);
+    throw new Error(attempts >= 5 ? 'Too many failed 2FA attempts. Account locked for 1 hour.' : 'Invalid verification code');
   }
 
   // Reset login attempts
@@ -3165,6 +3275,8 @@ const verify2FATOTP = asyncHandler(async (req, res) => {
         wallet: user.toObject({ getters: true }).wallet || {},
         cart: user.cart || [],
         twoFactorEnabled: user.twoFactorEnabled,
+        hasTotp: true,
+        passwordChangedAt: user.passwordChangedAt,
         permissions: user.adminPermissions
       },
       token: accessToken
@@ -3197,7 +3309,7 @@ const verify2FABackup = asyncHandler(async (req, res) => {
   }
 
   const user = await User.findById(decoded.tempUserId).select(
-    '+twoFactorBackupCodes +role +userType +isVerified +wallet +shippingInfo +cart +twoFactorEnabled +adminPermissions'
+    '+twoFactorBackupCodes +twoFactorSecret +role +userType +isVerified +wallet +shippingInfo +cart +twoFactorEnabled +adminPermissions +passwordChangedAt'
   );
 
   if (!user || !user.twoFactorEnabled || !user.twoFactorBackupCodes || user.twoFactorBackupCodes.length === 0) {
@@ -3206,11 +3318,23 @@ const verify2FABackup = asyncHandler(async (req, res) => {
   }
 
   const cleanCode = String(backupCode).trim().toUpperCase();
-  const codeIndex = user.twoFactorBackupCodes.indexOf(cleanCode);
+  const hashedCleanCode = hashBackupCode(cleanCode);
+  // Match hashed codes (standard) or legacy plaintext codes if any exist from prior versions
+  let codeIndex = user.twoFactorBackupCodes.indexOf(hashedCleanCode);
+  if (codeIndex === -1) {
+    codeIndex = user.twoFactorBackupCodes.indexOf(cleanCode);
+  }
 
   if (codeIndex === -1) {
-    res.status(400);
-    throw new Error('Invalid backup code');
+    // Track failed 2FA attempts & lock after 5 failures
+    const attempts = (user.loginAttempts || 0) + 1;
+    const update = { $set: { loginAttempts: attempts } };
+    if (attempts >= 5) {
+      update.$set.lockUntil = Date.now() + 60 * 60 * 1000;
+    }
+    await User.findByIdAndUpdate(user._id, update);
+    res.status(attempts >= 5 ? 423 : 400);
+    throw new Error(attempts >= 5 ? 'Too many failed 2FA attempts. Account locked for 1 hour.' : 'Invalid backup code');
   }
 
   // Remove the used backup code (one-time use only!)
@@ -3263,6 +3387,8 @@ const verify2FABackup = asyncHandler(async (req, res) => {
         wallet: user.toObject({ getters: true }).wallet || {},
         cart: user.cart || [],
         twoFactorEnabled: user.twoFactorEnabled,
+        hasTotp: true,
+        passwordChangedAt: user.passwordChangedAt,
         permissions: user.adminPermissions
       },
       token: accessToken
@@ -4061,6 +4187,7 @@ export {
   setup2FA,
   confirm2FASetup,
   disable2FA,
+  regenerateBackupCodes,
   verify2FATOTP,
   verify2FABackup,
 

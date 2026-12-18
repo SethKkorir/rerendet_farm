@@ -7,6 +7,7 @@ import { ipAllowlist } from '../middleware/ipAllowlistMiddleware.js';
 import { upload } from '../middleware/uploadMiddleware.js';
 import { assertActiveAdmin } from '../middleware/assertActiveAdmin.js';
 import { requirePermission } from '../middleware/permissions.js';
+import { requireRecentReauth } from '../middleware/reauthMiddleware.js';
 import {
   getCategories,
   createCategory,
@@ -101,8 +102,8 @@ router.post('/orders/:id/confirm-payment', adminAuth(['payments:verify']), confi
 router.post('/orders/:id/reject-payment', adminAuth(['payments:verify']), rejectPaymentReport);
 router.get('/paybill', adminAuth(['orders:manage']), getPaybillLedger);
 router.get('/orders/:id/receipt', adminAuth(['orders:view']), downloadAdminOrderReceipt);
-router.post('/orders/:id/manual-override', adminAuth(['orders:manage']), manualPaymentOverride);
-router.post('/orders/:id/refund', adminAuth(['orders:manage']), refundOrder);
+router.post('/orders/:id/manual-override', adminAuth(['payments.override']), requireRecentReauth, manualPaymentOverride);
+router.post('/orders/:id/refund', adminAuth(['refunds.issue']), requireRecentReauth, refundOrder);
 
 // ==================== PRODUCT MANAGEMENT ====================
 router.get('/products', adminAuth(['products:manage']), getProducts);
@@ -110,7 +111,7 @@ router.post('/products', adminAuth(['products:manage']), upload.array('images', 
 router.post('/products/bulk', adminAuth(['products:manage']), bulkActionProducts);
 router.put('/products/:id', adminAuth(['products:manage']), upload.array('images', 5), updateProduct);
 router.patch('/products/:id/stock', adminAuth(['products:manage']), updateProductStock);
-router.delete('/products/:id', adminAuth(['products:manage']), deleteProduct);
+router.delete('/products/:id', adminAuth(['products.manage']), requireRecentReauth, deleteProduct);
 
 // ==================== CATEGORY MANAGEMENT ====================
 router.get('/categories', protect, assertActiveAdmin, requirePermission('inventory.write'), getCategories);
@@ -120,10 +121,11 @@ router.delete('/categories/:id', protect, assertActiveAdmin, requirePermission('
 
 // ==================== USER MANAGEMENT ====================
 router.get('/users', adminAuth(['users:view']), getUsers);
-router.put('/users/:id/role', adminAuth(['users:manage']), updateUserRole);
-router.put('/users/:id/status', adminAuth(['users:manage']), toggleUserStatus);
-router.delete('/users/:id', adminAuth(['users:manage']), deleteUser);
-router.patch('/users/:id/security-reset', adminAuth(['users:manage']), resetUserSecurity);
+router.put('/users/:id/role', adminAuth(['admins.manage']), requireRecentReauth, updateUserRole);
+router.put('/users/:id/status', adminAuth(['security.lock_account']), toggleUserStatus);
+router.delete('/users/:id', adminAuth(['customers.manage']), requireRecentReauth, deleteUser);
+router.patch('/users/:id/security-reset', adminAuth(['security.reset_2fa']), requireRecentReauth, resetUserSecurity);
+router.post('/users/:id/reset-2fa', adminAuth(['security.reset_2fa']), requireRecentReauth, resetUserSecurity);
 router.post('/users/:id/generate-password-reset', adminAuth(['users:manage']), generateUserPasswordReset);
 router.post('/users/:id/generate-recovery', adminAuth(['users:manage']), generateUserPasswordReset);
 router.post('/users/:id/revoke-recovery', adminAuth(['users:manage']), revokeUserPasswordRecovery);
@@ -191,7 +193,7 @@ router.delete('/coupons/:id', adminAuth(['marketing:manage']), deleteCoupon);
 
 // ==================== CSV EXPORTS ====================
 router.get('/export/orders', adminAuth(['analytics:view']), exportOrdersCSV);
-router.get('/export/customers', adminAuth(['super-admin']), exportCustomersCSV);
+router.get('/export/customers', adminAuth(['analytics:view']), exportCustomersCSV);
 
 // ==================== DOCUMENTATION VIEWER ====================
 router.get('/documentation', adminAuth(['settings:manage']), asyncHandler(async (req, res) => {

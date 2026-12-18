@@ -18,6 +18,7 @@ import './AdminMobile.css';
 import './AdminMobileSystem.css';
 import CommandPalette from './CommandPalette';
 import AlertCenter from './AlertCenter';
+import ChristmasLogoHat from '../UI/ChristmasLogoHat';
 import API, { getAdminAlerts, getAdminSessions, revokeAllOtherAdminSessions } from '../../api/api';
 
 // Bottom nav items (5 core daily areas; everything else cleanly inside "More")
@@ -77,7 +78,7 @@ const ALL_ITEMS = NAV_GROUPS.flatMap(g => g.items);
 
 // ─── Component ───────────────────────────────────────────────
 const AdminLayout = ({ children }) => {
-  const { user, logout, showNotification, token, fetchDashboardStats } = useContext(AppContext);
+  const { user, logout, showNotification, token, fetchDashboardStats, sessionSecondsLeft, publicSettings } = useContext(AppContext);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -327,6 +328,7 @@ const AdminLayout = ({ children }) => {
             title="Rerendet Admin Dashboard"
           >
             <div className="sb-logo-emblem-wrap">
+              <ChristmasLogoHat variant="admin" />
               <img
                 src="/rerendet-emblem.png"
                 alt="Rerendet"
@@ -461,7 +463,7 @@ const AdminLayout = ({ children }) => {
                   {user?.firstName ? `${user.firstName} ${user.lastName || ''}` : 'Administrator'}
                 </span>
                 <span className="admin-role-pill">
-                  {user?.role === 'super-admin' ? 'Super Admin' : (user?.role || 'Admin')}
+                  {user?.role === 'super-admin' || user?.role === 'super_admin' ? 'Super Admin' : (user?.role || 'Admin')}
                 </span>
               </div>
             )}
@@ -533,7 +535,11 @@ const AdminLayout = ({ children }) => {
               aria-label="Active Session"
             >
               <span className="session-status-dot" />
-              <span className="session-pill-label">Active Session</span>
+              <span className="session-pill-label">
+                {sessionSecondsLeft !== null && sessionSecondsLeft <= 300
+                  ? `Session ${Math.floor(sessionSecondsLeft / 60)}:${String(sessionSecondsLeft % 60).padStart(2, '0')}`
+                  : 'Active Session'}
+              </span>
             </button>
 
             {/* Direct Storefront link */}
@@ -579,6 +585,28 @@ const AdminLayout = ({ children }) => {
             </div>
           </div>
         </header>
+
+        {publicSettings?.maintenance?.enabled && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              background: 'rgba(245, 158, 11, 0.16)',
+              borderBottom: '1px solid rgba(245, 158, 11, 0.4)',
+              color: '#f59e0b',
+              padding: '0.6rem 1.25rem',
+              fontSize: '0.84rem',
+              fontWeight: 700,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.5rem',
+              textAlign: 'center'
+            }}
+          >
+            <span>Maintenance Mode is ON — Storefront and new checkouts are paused; payment callbacks remain active.</span>
+          </div>
+        )}
 
         {isOffline && (
           <div className="am-offline-banner" role="status" aria-live="polite">
@@ -662,7 +690,7 @@ const AdminLayout = ({ children }) => {
                     <span>Active Session</span>
                   </div>
                   <span className="md-session-role-pill">
-                    {user?.role === 'super-admin' ? 'Super Admin' : (user?.role || 'Admin')}
+                    {user?.role === 'super-admin' || user?.role === 'super_admin' ? 'Super Admin' : (user?.role || 'Admin')}
                   </span>
                 </div>
                 <div className="md-session-body">
@@ -782,7 +810,7 @@ const AdminLayout = ({ children }) => {
                 <div className="session-info-row">
                   <span className="session-info-label">Role & Privilege</span>
                   <span className="session-role-pill">
-                    {user?.role === 'super-admin' ? 'Super Administrator' : (user?.role || 'Administrator')}
+                    {user?.role === 'super-admin' || user?.role === 'super_admin' ? 'Super Administrator' : (user?.role || 'Administrator')}
                   </span>
                 </div>
                 <div className="session-info-row">

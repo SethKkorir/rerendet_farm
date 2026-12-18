@@ -17,6 +17,10 @@ const subscriberSchema = new mongoose.Schema({
     subscribedAt: {
         type: Date,
         default: Date.now
+    },
+    unsubscribedAt: {
+        type: Date,
+        default: null
     }
 }, {
     timestamps: true

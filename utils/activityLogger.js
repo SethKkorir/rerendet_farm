@@ -14,6 +14,10 @@ const HIGH_RISK_ACTIONS = new Set([
     'MANUAL_ACCOUNT_UNLOCK', // Could be used to unlock a compromised account
     'SETTINGS_UPDATE',       // Changing store settings
     'CREATE_ADMIN',          // New admin account created
+    'RESET_2FA',             // Admin/Super Admin 2FA reset
+    'MAINTENANCE_TOGGLE',    // Maintenance mode toggled
+    'GATEWAY_SETTINGS_UPDATE', // Gateway / payment keys changed
+    'REFUND_ORDER',          // Refund issued
 ]);
 
 // Actions that are high-risk ONLY when done in rapid succession (anomaly detection)
@@ -44,7 +48,9 @@ export const logActivity = async (req, action, entityName, entityId = null, deta
 
         const log = new ActivityLog({
             admin: actorId,
+            actorRole: details?.actorRole || req.user?.role || 'admin',
             action,
+            targetType: details?.targetType || '',
             entityName,
             entityId: entityId ? entityId.toString() : null,
             details,

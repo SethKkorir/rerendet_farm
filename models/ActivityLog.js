@@ -6,9 +6,17 @@ const activityLogSchema = new mongoose.Schema({
         ref: 'User',
         required: false
     },
+    actorRole: {
+        type: String,
+        default: 'admin'
+    },
     action: {
         type: String,
         required: true
+    },
+    targetType: {
+        type: String,
+        default: ''
     },
     entityId: {
         type: String, // The ID of the thing being changed (Product ID, User ID etc)

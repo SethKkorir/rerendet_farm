@@ -507,7 +507,16 @@
 @media (max-width: 1024px) {
   .hero-modern {
     min-height: auto;
-    padding: 7.25rem 1.5rem 3.5rem;
+    flex-direction: column;
+    padding: 7.25rem 1.5rem 3rem;
+  }
+
+  .hero-scroll-indicator {
+    position: relative;
+    bottom: auto;
+    left: auto;
+    transform: none;
+    margin: 2rem auto 0;
   }
 
   .hero-grid {
@@ -546,7 +555,11 @@
 
 @media (max-width: 640px) {
   .hero-modern {
-    padding: calc(5.75rem + env(safe-area-inset-top, 0px)) 1.25rem 2.5rem;
+    padding: calc(5.75rem + env(safe-area-inset-top, 0px)) 1.25rem 2.25rem;
+  }
+
+  .hero-scroll-indicator {
+    margin-top: 1.5rem;
   }
 
   .hero-main-title {

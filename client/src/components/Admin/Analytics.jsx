@@ -1,12 +1,13 @@
 // src/components/Admin/Analytics.jsx
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { useNavigate } from 'react-router-dom';
 import {
-  FaChartLine, FaShoppingCart, FaUsers, FaBox, FaSync,
-  FaArrowUp, FaArrowDown, FaMinus, FaMoneyBillWave, FaFire,
-  FaTrophy, FaStar, FaCoffee, FaBoxOpen, FaCheckCircle,
-  FaDownload, FaExclamationTriangle, FaTag, FaCreditCard,
-  FaTimesCircle, FaUndo, FaUserPlus, FaUserCheck, FaWarehouse
+  FaShoppingCart, FaUsers, FaBox, FaSync,
+  FaArrowUp, FaArrowDown, FaMinus, FaMoneyBillWave,
+  FaCheckCircle, FaDownload, FaExclamationTriangle,
+  FaCreditCard, FaTimesCircle, FaUndo, FaUserPlus,
+  FaUserCheck, FaChevronRight, FaSlidersH, FaBalanceScale,
+  FaClock
 } from 'react-icons/fa';
 import {
   LineChart, Line, BarChart, Bar, PieChart, Pie, Cell,
@@ -20,6 +21,8 @@ import {
   getCustomersReport,
   getInventoryReport,
   getCouponsReport,
+  getMpesaFailureReasons,
+  getReconciliationReport,
   exportOrdersCSV,
   exportCustomersCSV
 } from '../../api/api';
@@ -32,57 +35,78 @@ const fmtKes = (n) => `KES ${fmt(Math.round(n || 0))}`;
 const fmtPct = (n) => `${Number(n || 0).toFixed(1)}%`;
 
 const COLORS = ['#D4AF37', '#3b82f6', '#10b981', '#8b5cf6', '#f59e0b', '#ec4899', '#06b6d4', '#ef4444'];
-const FULFILL_COLORS = {
-  Delivered: '#10b981', Shipped: '#8b5cf6',
-  Processing: '#3b82f6', Confirmed: '#6b7280', Returned: '#ef4444'
-};
 
 const TIMEFRAMES = [
-  { value: '7d', label: '7 Days' },
-  { value: '30d', label: '30 Days' },
-  { value: '90d', label: '90 Days' },
-  { value: '1y', label: '1 Year' },
-  { value: 'all', label: 'All Time' },
+  { value: '7d', label: '7d' },
+  { value: '30d', label: '30d' },
+  { value: '90d', label: '90d' },
+  { value: '1y', label: '1y' },
+  { value: 'all', label: 'All' },
+  { value: 'custom', label: 'Custom' },
 ];
 
-const TABS = [
-  { id: 'overview', label: '📊 Overview' },
-  { id: 'funnel', label: '🧭 Funnel' },
-  { id: 'sales', label: '💰 Sales' },
-  { id: 'products', label: '☕ Products' },
-  { id: 'customers', label: '👥 Customers' },
-  { id: 'payments', label: '💳 Payments' },
-  { id: 'inventory', label: '📦 Inventory' },
-  { id: 'abandoned', label: '🛒 Abandoned' },
-  { id: 'coupons', label: '🏷️ Coupons' },
-  { id: 'statements', label: '🧾 Statements' },
+const MAIN_SECTIONS = [
+  { id: 'dashboard', label: 'Dashboard' },
+  { id: 'sales', label: 'Sales' },
+  { id: 'customers', label: 'Customers' },
+  { id: 'payments', label: 'Payments' },
+  { id: 'inventory', label: 'Inventory' },
+  { id: 'statements', label: 'Statements' },
 ];
 
 const TTP = {
   contentStyle: {
-    background: '#1e1b18',
-    border: '1px solid #3a3530',
+    background: '#1a1714',
+    border: '1px solid rgba(212,175,55,0.25)',
     borderRadius: '10px',
     padding: '10px 14px',
   },
-  itemStyle: { color: '#f5f0e8', fontWeight: 700, fontSize: '13px' },
-  labelStyle: { color: '#9ca3af', fontWeight: 600, fontSize: '12px' },
+  itemStyle: { color: '#f5f0e8', fontWeight: 600, fontSize: '13px' },
+  labelStyle: { color: '#a8a29e', fontWeight: 600, fontSize: '12px' },
 };
 
-/* ─── Download helper ─────────────────────────────────────────── */
-const downloadBlob = (data, fn) => {
-  const url = URL.createObjectURL(new Blob([data], { type: 'text/csv' }));
+const STORAGE_KEY = 'rerendet_admin_reports_filter_v1';
+
+const loadSavedFilter = () => {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        period: parsed.period || '30d',
+        from: parsed.from || '',
+        to: parsed.to || ''
+      };
+    }
+  } catch { }
+  return { period: '30d', from: '', to: '' };
+};
+
+const downloadBlob = (content, filename) => {
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8;' }));
   const a = document.createElement('a');
   a.href = url;
-  a.download = fn;
+  a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
 };
 
-/* ─── ChartBox ────────────────────────────────────────────────── */
-// CRITICAL: Recharts needs a parent with an explicit pixel height.
-// We set it on the wrapper div directly — NOT via flex-stretch.
-const ChartBox = ({ height = 300, children }) => (
+const toCsv = (headers, rows) => {
+  const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  return [headers.map(escape).join(','), ...rows.map(r => r.map(escape).join(','))].join('\n');
+};
+
+const formatDateShort = (raw) => {
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(raw))) {
+    const [y, m, d] = String(raw).split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  }
+  return new Date(raw).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+};
+
+/* ─── Reusable UI Blocks ──────────────────────────────────────── */
+const ChartBox = ({ height = 280, children }) => (
   <div style={{ width: '100%', height: `${height}px`, position: 'relative' }}>
     <ResponsiveContainer width="100%" height="100%">
       {children}
@@ -90,37 +114,45 @@ const ChartBox = ({ height = 300, children }) => (
   </div>
 );
 
-/* ─── StatCard ────────────────────────────────────────────────── */
-const StatCard = ({ icon, label, value, trend, color = '#D4AF37', sub, delay = 0 }) => (
-  <motion.div
-    className="an-stat-card"
-    initial={{ opacity: 0, y: 16 }}
-    animate={{ opacity: 1, y: 0 }}
-    transition={{ delay }}
+const TrendPill = ({ trend, invert = false }) => {
+  if (trend === undefined || trend === null) return null;
+  const n = Number(trend);
+  const isGood = invert ? n < 0 : n > 0;
+  const isBad = invert ? n > 0 : n < 0;
+  const cls = n === 0 ? 'neutral' : isGood ? 'up' : isBad ? 'down' : 'neutral';
+  return (
+    <span className={`an-trend ${cls}`}>
+      {n > 0 ? <FaArrowUp /> : n < 0 ? <FaArrowDown /> : <FaMinus />}
+      {Math.abs(n).toFixed(1)}%
+    </span>
+  );
+};
+
+const StatCard = ({ icon, label, value, trend, invertTrend = false, color = '#D4AF37', sub, onClick }) => (
+  <div
+    className={`an-stat-card${onClick ? ' an-clickable' : ''}`}
     style={{ '--accent': color }}
+    onClick={onClick}
+    role={onClick ? 'button' : undefined}
+    tabIndex={onClick ? 0 : undefined}
+    onKeyDown={onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') onClick(); } : undefined}
   >
-    <div className="an-stat-icon" style={{ background: `${color}22`, color }}>
+    <div className="an-stat-icon" style={{ background: `${color}1f`, color }}>
       {icon}
     </div>
     <div className="an-stat-body">
-      <p className="an-stat-value">{value}</p>
       <p className="an-stat-label">{label}</p>
+      <p className="an-stat-value">{value}</p>
       <div className="an-stat-footer">
-        {trend !== undefined && (
-          <span className={`an-trend ${trend > 0 ? 'up' : trend < 0 ? 'down' : 'neutral'}`}>
-            {trend > 0 ? <FaArrowUp /> : trend < 0 ? <FaArrowDown /> : <FaMinus />}
-            {Math.abs(trend).toFixed(1)}%
-          </span>
-        )}
+        <TrendPill trend={trend} invert={invertTrend} />
         {sub && <span className="an-stat-sub">{sub}</span>}
       </div>
     </div>
-  </motion.div>
+  </div>
 );
 
-/* ─── ChartCard ───────────────────────────────────────────────── */
-const ChartCard = ({ title, subtitle, children, wide = false, action }) => (
-  <div className={`an-chart-card${wide ? ' an-chart-lg' : ''}`}>
+const Panel = ({ title, subtitle, action, children, className = '' }) => (
+  <div className={`an-chart-card ${className}`}>
     <div className="an-chart-header">
       <div>
         <h3 className="an-chart-title">{title}</h3>
@@ -128,249 +160,331 @@ const ChartCard = ({ title, subtitle, children, wide = false, action }) => (
       </div>
       {action}
     </div>
-    <div className="an-chart-body">
-      {children}
-    </div>
+    <div className="an-chart-body">{children}</div>
   </div>
 );
 
-/* ─── Empty ───────────────────────────────────────────────────── */
-const Empty = ({ icon = '📊', msg }) => (
+const Empty = ({ msg }) => (
   <div className="an-empty-state">
-    <span className="an-empty-icon">{icon}</span>
     <p>{msg}</p>
   </div>
 );
 
-/* ─── TabLoader ───────────────────────────────────────────────── */
 const TabLoader = () => (
-  <div className="an-loading-screen" style={{ height: '40vh' }}>
+  <div className="an-loading-screen" style={{ height: '36vh' }}>
     <div className="an-spinner" />
-    <p>Loading…</p>
+    <p>Loading report…</p>
   </div>
 );
 
 /* ═══════════════════════════════════════════════════════════════
-   MAIN COMPONENT
+   MAIN REPORTS COMPONENT
 ═══════════════════════════════════════════════════════════════ */
 const Analytics = () => {
-  const [activeTab, setActiveTab] = useState('overview');
-  const [timeframe, setTimeframe] = useState('30d');
+  const navigate = useNavigate();
 
-  // Separate loading states: initial (full-page spinner) vs refreshing (subtle)
+  const [activeSection, setActiveSection] = useState('dashboard');
+  const [advancedSubTab, setAdvancedSubTab] = useState('funnel'); // 'funnel' | 'abandoned'
+
+  // Persistent global date filter
+  const initialFilter = loadSavedFilter();
+  const [timeframe, setTimeframe] = useState(initialFilter.period);
+  const [customFrom, setCustomFrom] = useState(initialFilter.from);
+  const [customTo, setCustomTo] = useState(initialFilter.to);
+  const [appliedCustom, setAppliedCustom] = useState({
+    from: initialFilter.from,
+    to: initialFilter.to
+  });
+
+  // Loading, refresh, error & timestamps
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState(null);
+  const [lastUpdated, setLastUpdated] = useState(null);
 
-  const [overview, setOverview] = useState(null);
-  const [funnel, setFunnel] = useState(null);
-  const [funnelRange, setFunnelRange] = useState({ from: '', to: '' });
-  const [abandoned, setAbandoned] = useState(null);
-  const [payments, setPayments] = useState(null);
-  const [customers, setCustomers] = useState(null);
-  const [inventory, setInventory] = useState(null);
+  // Data per section
+  const [salesDataPayload, setSalesDataPayload] = useState(null);
   const [coupons, setCoupons] = useState(null);
+  const [customers, setCustomers] = useState(null);
+  const [payments, setPayments] = useState(null);
+  const [mpesaFailures, setMpesaFailures] = useState(null);
+  const [abandoned, setAbandoned] = useState(null);
+  const [reconciliation, setReconciliation] = useState(null);
+  const [showReconciliation, setShowReconciliation] = useState(false);
+  const [inventory, setInventory] = useState(null);
+  const [funnel, setFunnel] = useState(null);
+  const [showAllProducts, setShowAllProducts] = useState(false);
 
-  // Track which tabs have already been fetched so we don't re-fetch on every tab switch
-  const fetchedTabs = useRef(new Set());
+  const fetchedCache = useRef(new Set());
 
-  /* ── Load overview ── */
-  const loadOverview = useCallback(async (isRefresh = false) => {
+  // Persist date filter in sessionStorage
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
+        period: timeframe,
+        from: appliedCustom.from,
+        to: appliedCustom.to
+      }));
+    } catch { }
+  }, [timeframe, appliedCustom]);
+
+  // Build query params from global date filter
+  const buildFilterParams = useCallback(() => {
+    if (timeframe === 'custom' && (appliedCustom.from || appliedCustom.to)) {
+      const p = {};
+      if (appliedCustom.from) p.from = appliedCustom.from;
+      if (appliedCustom.to) p.to = appliedCustom.to;
+      return p;
+    }
+    return { period: timeframe === 'custom' ? '30d' : timeframe };
+  }, [timeframe, appliedCustom]);
+
+  const filterKey = timeframe === 'custom'
+    ? `custom:${appliedCustom.from}:${appliedCustom.to}`
+    : timeframe;
+
+  /* ── Load Dashboard / Sales primary data (1 request) ── */
+  const loadSalesOverview = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
-    else setInitialLoading(true);
+    else if (!salesDataPayload) setInitialLoading(true);
     setError(null);
 
     try {
-      console.log('📊 Analytics: Fetching sales data for period:', timeframe);
-      const res = await getSalesAnalytics({ period: timeframe });
-      console.log('📊 Analytics: API response:', res?.data?.success, res?.data?.data ? 'has data' : 'no data');
-      
-      if (res?.data?.success && res?.data?.data) {
-        setOverview(res.data.data);
-      } else if (res?.data?.success === false) {
-        setOverview({});
-        console.warn('Analytics API returned success:false', res?.data);
-        setError('Analytics returned no data. Please try a different timeframe.');
-      } else {
-        // Unexpected response shape — try to use whatever we got
-        setOverview(res?.data?.data || res?.data || {});
-      }
+      const res = await getSalesAnalytics(buildFilterParams());
+      setSalesDataPayload(res?.data?.success ? res.data.data : {});
+      setLastUpdated(new Date());
+      fetchedCache.current.add(`sales:${filterKey}`);
     } catch (e) {
-      console.error('Analytics loadOverview error:', e);
-      const status = e?.response?.status;
-      const msg = e?.response?.data?.message || e.message;
-      
-      if (status === 403) {
-        setError('Access denied. You may not have analytics permissions.');
-      } else if (status === 401) {
-        setError('Session expired. Please log out and log in again.');
-      } else if (status === 500) {
-        setError('Server error loading analytics. Check server logs.');
-      } else {
-        setError(`Failed to load analytics: ${msg || 'Unknown error'}`);
-      }
-      // Still set overview so we don't get stuck on the spinner
-      setOverview(prev => prev || {});
+      const msg = e?.response?.data?.message || e.message || 'Unknown error';
+      setError(`Failed to load sales report: ${msg}`);
+      setSalesDataPayload(prev => prev || {});
     } finally {
       setInitialLoading(false);
       setRefreshing(false);
     }
-  }, [timeframe]);
+  }, [buildFilterParams, filterKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Initial load + reload whenever timeframe changes
+  // Fetch Dashboard/Sales when filter changes
   useEffect(() => {
-    loadOverview(false);
-  }, [loadOverview]);
+    loadSalesOverview(false);
+  }, [filterKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /* ── Lazy-load per-tab data ── */
-  useEffect(() => {
-    if (fetchedTabs.current.has(activeTab)) return;
+  /* ── Load per-section data lazily, respecting global filter ── */
+  const loadSectionData = useCallback(async (section, isManualRefresh = false) => {
+    if (section === 'dashboard' || section === 'statements') return;
+    const key = `${section === 'advanced' ? `advanced:${advancedSubTab}` : section}:${section === 'inventory' ? 'all' : filterKey}`;
+    if (!isManualRefresh && fetchedCache.current.has(key)) return;
 
-    const load = async () => {
-      fetchedTabs.current.add(activeTab);
-      try {
-        if (activeTab === 'funnel') {
-          const params = {};
-          if (funnelRange.from) params.from = funnelRange.from;
-          if (funnelRange.to) params.to = funnelRange.to;
-          const r = await getFunnelReport(params);
-          if (r?.data?.success) setFunnel(r.data.data);
-          else setFunnel({});
+    if (isManualRefresh) setRefreshing(true);
+    setError(null);
+
+    try {
+      const params = buildFilterParams();
+
+      if (section === 'sales') {
+        const [salesRes, coupRes] = await Promise.all([
+          fetchedCache.current.has(`sales:${filterKey}`) && !isManualRefresh
+            ? Promise.resolve(null)
+            : getSalesAnalytics(params),
+          getCouponsReport(params)
+        ]);
+        if (salesRes?.data?.success) setSalesDataPayload(salesRes.data.data);
+        setCoupons(coupRes?.data?.success ? coupRes.data.data : {});
+      } else if (section === 'customers') {
+        const r = await getCustomersReport(params);
+        setCustomers(r?.data?.success ? r.data.data : {});
+      } else if (section === 'payments') {
+        const [payRes, abRes, failRes] = await Promise.all([
+          getPaymentsReport(params),
+          getAbandonedCartsReport(params),
+          getMpesaFailureReasons().catch(() => ({ data: { success: true, data: [] } }))
+        ]);
+        setPayments(payRes?.data?.success ? payRes.data.data : {});
+        setAbandoned(abRes?.data?.success ? abRes.data.data : {});
+        setMpesaFailures(failRes?.data?.success ? (failRes.data.data || []) : []);
+      } else if (section === 'inventory') {
+        const r = await getInventoryReport();
+        setInventory(r?.data?.success ? r.data.data : {});
+      } else if (section === 'advanced') {
+        if (advancedSubTab === 'funnel') {
+          const funnelParams = {};
+          if (timeframe === 'custom') {
+            if (appliedCustom.from) funnelParams.from = appliedCustom.from;
+            if (appliedCustom.to) funnelParams.to = appliedCustom.to;
+          } else if (timeframe !== 'all') {
+            const daysMap = { '7d': 7, '30d': 30, '90d': 90, '1y': 365 };
+            const d = new Date();
+            d.setDate(d.getDate() - (daysMap[timeframe] || 30));
+            funnelParams.from = d.toISOString().split('T')[0];
+          }
+          const r = await getFunnelReport(funnelParams);
+          setFunnel(r?.data?.success ? r.data.data : {});
+        } else {
+          const r = await getAbandonedCartsReport(params);
+          setAbandoned(r?.data?.success ? r.data.data : {});
         }
-        if (activeTab === 'abandoned') {
-          const r = await getAbandonedCartsReport();
-          if (r?.data?.success) setAbandoned(r.data.data);
-          else setAbandoned({});
-        }
-        if (activeTab === 'payments') {
-          const r = await getPaymentsReport();
-          if (r?.data?.success) setPayments(r.data.data);
-          else setPayments({});
-        }
-        if (activeTab === 'customers') {
-          const r = await getCustomersReport();
-          if (r?.data?.success) setCustomers(r.data.data);
-          else setCustomers({});
-        }
-        if (activeTab === 'inventory') {
-          const r = await getInventoryReport();
-          if (r?.data?.success) setInventory(r.data.data);
-          else setInventory({});
-        }
-        if (activeTab === 'coupons') {
-          const r = await getCouponsReport();
-          if (r?.data?.success) setCoupons(r.data.data);
-          else setCoupons({});
-        }
-      } catch (e) {
-        console.error('Tab load error for', activeTab, e);
-        // Set empty objects so tabs render instead of spinning forever
-        if (activeTab === 'funnel' && !funnel) setFunnel({});
-        if (activeTab === 'abandoned' && !abandoned) setAbandoned({});
-        if (activeTab === 'payments' && !payments) setPayments({});
-        if (activeTab === 'customers' && !customers) setCustomers({});
-        if (activeTab === 'inventory' && !inventory) setInventory({});
-        if (activeTab === 'coupons' && !coupons) setCoupons({});
       }
-    };
 
-    load();
-  }, [activeTab]); // eslint-disable-line react-hooks/exhaustive-deps
+      fetchedCache.current.add(key);
+      setLastUpdated(new Date());
+    } catch (e) {
+      const msg = e?.response?.data?.message || e.message || 'Unknown error';
+      setError(`Failed to load ${section} report: ${msg}`);
+      if (section === 'sales' && coupons === null) setCoupons({});
+      if (section === 'customers' && customers === null) setCustomers({});
+      if (section === 'payments' && payments === null) setPayments({});
+      if (section === 'inventory' && inventory === null) setInventory({});
+      if (section === 'advanced' && advancedSubTab === 'funnel' && funnel === null) setFunnel({});
+      if (section === 'advanced' && advancedSubTab === 'abandoned' && abandoned === null) setAbandoned({});
+    } finally {
+      if (isManualRefresh) setRefreshing(false);
+    }
+  }, [advancedSubTab, appliedCustom.from, appliedCustom.to, buildFilterParams, filterKey, timeframe]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /* ── When timeframe changes, invalidate overview cache ── */
   useEffect(() => {
-    fetchedTabs.current.delete('overview');
-  }, [timeframe]);
+    loadSectionData(activeSection, false);
+  }, [activeSection, advancedSubTab, filterKey, loadSectionData]);
 
-  /* ── Exports ── */
-  const exportOrders = async () => {
+  /* ── Load Reconciliation drawer on demand ── */
+  const handleToggleReconciliation = async () => {
+    if (showReconciliation) {
+      setShowReconciliation(false);
+      return;
+    }
+    setShowReconciliation(true);
+    if (!reconciliation) {
+      try {
+        const r = await getReconciliationReport();
+        setReconciliation(r?.data?.data || r?.data || {});
+      } catch (e) {
+        setError(e?.response?.data?.message || 'Failed to load reconciliation report.');
+      }
+    }
+  };
+
+  /* ── Context-aware Export CSV (every section has one) ── */
+  const handleExportCSV = async () => {
     try {
       setExporting(true);
-      const r = await exportOrdersCSV();
-      downloadBlob(r.data, `orders-${Date.now()}.csv`);
+      setError(null);
+      const stamp = new Date().toISOString().split('T')[0];
+
+      if (activeSection === 'customers') {
+        const r = await exportCustomersCSV();
+        downloadBlob(r.data, `customers-${stamp}.csv`);
+      } else if (activeSection === 'inventory') {
+        const items = [...(inventory?.outOfStockItems || []), ...(inventory?.lowStockItems || [])];
+        const rows = (items.length > 0 ? items : (inventory?.stockList || [])).map(p => [
+          p.name, p.category || 'Uncategorized', p.stock, p.reservedStock || 0, p.status === 'out' ? 'Out of Stock' : p.status === 'low' ? 'Low Stock' : 'In Stock', p.price
+        ]);
+        downloadBlob(toCsv(['Product', 'Category', 'Available', 'Reserved', 'Status', 'Price (KES)'], rows), `inventory-${stamp}.csv`);
+      } else if (activeSection === 'payments') {
+        const rows = [
+          ...(payments?.recentFailed || []).map(p => ['Failed/Expired', p.orderNumber, p.customer, p.amount, p.method, p.date ? new Date(p.date).toLocaleDateString() : '']),
+          ...(payments?.recentRefunds || []).map(p => ['Refunded', p.orderNumber, p.customer, p.amount, p.method, p.date ? new Date(p.date).toLocaleDateString() : ''])
+        ];
+        if (rows.length > 0) {
+          downloadBlob(toCsv(['Type', 'Order #', 'Customer', 'Amount (KES)', 'Method', 'Date'], rows), `payments-${stamp}.csv`);
+        } else {
+          const r = await exportOrdersCSV(buildFilterParams());
+          downloadBlob(r.data, `payments-orders-${stamp}.csv`);
+        }
+      } else if (activeSection === 'advanced' && advancedSubTab === 'abandoned') {
+        const rows = (abandoned?.recentAbandoned || []).map(o => [
+          o.orderNumber, o.customerName, o.email, o.items, o.total, o.createdAt ? new Date(o.createdAt).toLocaleDateString() : ''
+        ]);
+        downloadBlob(toCsv(['Order/Draft', 'Customer', 'Contact', 'Items', 'Value (KES)', 'Date'], rows), `abandoned-carts-${stamp}.csv`);
+      } else if (activeSection === 'advanced' && advancedSubTab === 'funnel') {
+        const rows = (funnel?.steps || []).map(s => [
+          s.event, s.totalEvents, s.uniqueSessions, `${s.stepConversionPct}%`, `${s.dropOffPct}%`, `${s.overallConversionPct}%`
+        ]);
+        downloadBlob(toCsv(['Step', 'Total Events', 'Unique Sessions', 'Step Conversion', 'Drop-off', 'Overall Conversion'], rows), `funnel-${stamp}.csv`);
+      } else {
+        // Dashboard, Sales, Statements fallback: Orders CSV
+        const r = await exportOrdersCSV(buildFilterParams());
+        downloadBlob(r.data, `orders-${stamp}.csv`);
+      }
     } catch (e) {
-      console.error('Export orders error:', e);
+      setError(e?.response?.data?.message || 'Failed to export CSV.');
     } finally {
       setExporting(false);
     }
   };
 
-  const exportCusts = async () => {
-    try {
-      setExporting(true);
-      const r = await exportCustomersCSV();
-      downloadBlob(r.data, `customers-${Date.now()}.csv`);
-    } catch (e) {
-      console.error('Export customers error:', e);
-    } finally {
-      setExporting(false);
+  /* ── Refresh active section ── */
+  const handleRefresh = () => {
+    fetchedCache.current.clear();
+    if (activeSection === 'dashboard') {
+      loadSalesOverview(true);
+    } else if (activeSection === 'sales') {
+      loadSectionData('sales', true);
+    } else {
+      loadSectionData(activeSection, true);
     }
   };
 
-  /* ── Derived data (safe — overview is always at least {}) ── */
-  const a = overview || {};
-
+  /* ── Derived data ── */
+  const a = salesDataPayload || {};
+  const today = a.today || {};
+  const attention = a.attention || {};
   const lastOrderDate = a.lastOrderDate ? new Date(a.lastOrderDate) : null;
 
-  const salesData = (a.salesData || []).map(d => ({
-    date: d._id
-      ? new Date(d._id).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-      : '',
+  const salesSeries = (a.salesData || []).map(d => ({
+    date: formatDateShort(d._id),
     revenue: Number(d.total || 0),
     orders: Number(d.orders || 0),
   }));
+  const hasSalesSeries = salesSeries.some(d => d.revenue > 0 || d.orders > 0);
 
-  const hasSalesData = salesData.some(d => d.revenue > 0 || d.orders > 0);
+  const catData = (a.categoryDistribution || []).map(d => ({
+    name: d.name,
+    value: Number(d.value || 0),
+    units: Number(d.units || 0),
+    revenue: Number(d.revenue || 0),
+  }));
 
-  const catData = (a.categoryDistribution || []).map(d => ({ name: d.name, value: Number(d.value || 0) }));
-  const fulData = (a.fulfillmentBreakdown || []).map(d => ({ name: d.name, value: Number(d.value || 0) }));
-  const topProds = (a.topProducts || []).slice(0, 8);
-  const maxSales = Math.max(...topProds.map(p => p.sales), 1);
+  const topProductsAll = a.topProducts || [];
+  const top5ByRevenue = (a.topProductsByRevenue || topProductsAll.slice(0, 5));
+  const displayedSalesProducts = showAllProducts ? topProductsAll : topProductsAll.slice(0, 8);
 
-  const trendLabel = (trend) =>
-    trend !== undefined ? (
-      <span className={`an-trend-badge ${trend >= 0 ? 'up' : 'down'}`}>
-        {trend >= 0 ? '▲' : '▼'} {Math.abs(trend).toFixed(1)}% vs last period
-      </span>
-    ) : null;
+  const needsRestocking = [
+    ...(inventory?.outOfStockItems || []),
+    ...(inventory?.lowStockItems || [])
+  ].sort((x, y) => x.stock - y.stock);
 
-  /* ── Full-page initial spinner ── */
+  const exportBtnLabel = activeSection === 'customers'
+    ? 'Customers CSV'
+    : activeSection === 'inventory'
+      ? 'Inventory CSV'
+      : activeSection === 'payments'
+        ? 'Payments CSV'
+        : 'Export CSV';
+
   if (initialLoading) {
     return (
       <div className="an-loading-screen">
         <div className="an-spinner" />
-        <p>Loading analytics…</p>
+        <p>Loading reports…</p>
       </div>
     );
   }
 
-  /* ── Error banner (non-fatal — still renders the rest of the UI) ── */
-  const ErrorBanner = () =>
-    error ? (
-      <div className="an-error-banner">
-        <FaExclamationTriangle /> {error}
-        <button onClick={() => loadOverview(true)}>Retry</button>
-      </div>
-    ) : null;
-
-  /* ══════════════════════════════════════════════════════════════
-     RENDER
-  ══════════════════════════════════════════════════════════════ */
   return (
     <div className="analytics-dashboard">
-
-      {/* ── Header ── */}
+      {/* ── Header: Title + Global Date Range + Export CSV + Last Updated + Refresh ── */}
       <div className="an-header">
         <div>
-          <h1 className="an-title">Analytics &amp; Reports</h1>
-          <p className="an-subtitle">Business intelligence for Rerendet Coffee</p>
+          <h1 className="an-title">Reports</h1>
+          <p className="an-subtitle">Store performance and action items for Rerendet Coffee</p>
         </div>
+
         <div className="an-header-controls">
-          <div className="an-timeframe-pills">
+          <div className="an-timeframe-pills" role="group" aria-label="Date range">
             {TIMEFRAMES.map(tf => (
               <button
                 key={tf.value}
+                type="button"
                 className={`an-tf-pill${timeframe === tf.value ? ' active' : ''}`}
                 onClick={() => setTimeframe(tf.value)}
               >
@@ -378,489 +492,678 @@ const Analytics = () => {
               </button>
             ))}
           </div>
-          <div className="an-export-btns">
-            <button className="an-export-btn" onClick={exportOrders} disabled={exporting}>
-              <FaDownload /> Orders CSV
+
+          {timeframe === 'custom' && (
+            <div className="an-custom-range">
+              <input
+                type="date"
+                className="an-date-input"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value)}
+                aria-label="From date"
+              />
+              <span className="an-date-sep">to</span>
+              <input
+                type="date"
+                className="an-date-input"
+                value={customTo}
+                onChange={(e) => setCustomTo(e.target.value)}
+                aria-label="To date"
+              />
+              <button
+                type="button"
+                className="an-apply-btn"
+                onClick={() => setAppliedCustom({ from: customFrom, to: customTo })}
+              >
+                Apply
+              </button>
+            </div>
+          )}
+
+          <div className="an-utility-group">
+            <button
+              type="button"
+              className="an-export-btn"
+              onClick={handleExportCSV}
+              disabled={exporting}
+            >
+              <FaDownload /> {exportBtnLabel}
             </button>
-            <button className="an-export-btn an-export-btn--alt" onClick={exportCusts} disabled={exporting}>
-              <FaDownload /> Customers CSV
+
+            <span className="an-last-updated" title="Last refreshed">
+              <FaClock />
+              {lastUpdated
+                ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                : 'Just now'}
+            </span>
+
+            <button
+              type="button"
+              className="an-refresh-btn"
+              onClick={handleRefresh}
+              disabled={refreshing}
+              title="Refresh data"
+              aria-label="Refresh data"
+            >
+              <FaSync className={refreshing ? 'an-spin' : ''} />
             </button>
           </div>
-          <button
-            className="an-refresh-btn"
-            onClick={() => {
-              fetchedTabs.current.delete(activeTab);
-              if (activeTab === 'overview') {
-                loadOverview(true);
-              } else {
-                // Force reload of the current tab
-                setRefreshing(true);
-                const reloadCurrentTab = async () => {
-                  try {
-                    if (activeTab === 'funnel') {
-                      const params = {};
-                      if (funnelRange.from) params.from = funnelRange.from;
-                      if (funnelRange.to) params.to = funnelRange.to;
-                      const r = await getFunnelReport(params);
-                      if (r?.data?.success) setFunnel(r.data.data);
-                    } else if (activeTab === 'abandoned') {
-                      const r = await getAbandonedCartsReport();
-                      if (r?.data?.success) setAbandoned(r.data.data);
-                    } else if (activeTab === 'payments') {
-                      const r = await getPaymentsReport();
-                      if (r?.data?.success) setPayments(r.data.data);
-                    } else if (activeTab === 'customers') {
-                      const r = await getCustomersReport();
-                      if (r?.data?.success) setCustomers(r.data.data);
-                    } else if (activeTab === 'inventory') {
-                      const r = await getInventoryReport();
-                      if (r?.data?.success) setInventory(r.data.data);
-                    } else if (activeTab === 'coupons') {
-                      const r = await getCouponsReport();
-                      if (r?.data?.success) setCoupons(r.data.data);
-                    } else {
-                      await loadOverview(true);
-                    }
-                  } finally {
-                    setRefreshing(false);
-                  }
-                };
-                reloadCurrentTab();
-              }
-            }}
-            disabled={refreshing}
-            title="Refresh"
-          >
-            <FaSync className={refreshing ? 'an-spin' : ''} />
-          </button>
         </div>
       </div>
 
-      <ErrorBanner />
+      {error && (
+        <div className="an-error-banner">
+          <FaExclamationTriangle /> <span>{error}</span>
+          <button type="button" onClick={handleRefresh}>Retry</button>
+        </div>
+      )}
 
-      {/* ── Tabs ── */}
-      <div className="an-tab-nav">
-        {TABS.map(t => (
-          <button
-            key={t.id}
-            className={`an-tab${activeTab === t.id ? ' active' : ''}`}
-            onClick={() => setActiveTab(t.id)}
-          >
-            {t.label}
-          </button>
-        ))}
+      {/* ── Navigation: 6 Main Sections + Secondary Advanced Link ── */}
+      <div className="an-nav-bar">
+        <div className="an-tab-nav" role="tablist">
+          {MAIN_SECTIONS.map(sec => (
+            <button
+              key={sec.id}
+              type="button"
+              role="tab"
+              aria-selected={activeSection === sec.id}
+              className={`an-tab${activeSection === sec.id ? ' active' : ''}`}
+              onClick={() => setActiveSection(sec.id)}
+            >
+              {sec.label}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          className={`an-advanced-link${activeSection === 'advanced' ? ' active' : ''}`}
+          onClick={() => setActiveSection('advanced')}
+        >
+          <FaSlidersH /> Advanced
+        </button>
       </div>
 
-      <AnimatePresence mode="wait">
-
-        {/* ══ OVERVIEW ══ */}
-        {activeTab === 'overview' && (
-          <motion.div
-            key="ov"
-            className="an-section"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-          >
-            <div className="an-kpi-grid">
-              <StatCard delay={0} icon={<FaMoneyBillWave />} color="#D4AF37" label="Total Revenue" value={fmtKes(a.totalRevenue)} trend={a.revenueTrend} />
-              <StatCard delay={0.06} icon={<FaShoppingCart />} color="#3b82f6" label="Total Orders" value={fmt(a.totalOrders)} trend={a.ordersTrend} />
-              <StatCard delay={0.12} icon={<FaUsers />} color="#8b5cf6" label="Active Customers" value={fmt(a.activeCustomers)} />
-              <StatCard delay={0.18} icon={<FaBox />} color="#10b981" label="Products Sold" value={fmt(a.productsSold)} />
+      {/* ════════════════════════════════════════════════════════════
+          1. DASHBOARD (Landing)
+      ════════════════════════════════════════════════════════════ */}
+      {activeSection === 'dashboard' && (
+        <div className="an-section">
+          {/* Today Strip (vs yesterday) */}
+          <div className="an-today-strip">
+            <div className="an-today-item" onClick={() => navigate('/admin/orders')} role="button" tabIndex={0}>
+              <span className="an-today-label">Revenue today</span>
+              <div className="an-today-row">
+                <strong>{fmtKes(today.revenue)}</strong>
+                <TrendPill trend={today.revenueTrend} />
+              </div>
+              <span className="an-today-sub">vs yesterday</span>
             </div>
 
-            <div className="an-secondary-kpis">
-              {[
-                ['Avg. Order Value', fmtKes(a.averageOrderValue)],
-                ['Conversion Rate', fmtPct(a.conversionRate)],
-                ['Retention Rate', fmtPct(a.retentionRate)],
-                ['Rev / Customer', fmtKes(a.activeCustomers > 0 ? (a.totalRevenue || 0) / a.activeCustomers : 0)],
-              ].map(([label, value]) => (
-                <div key={label} className="an-secondary-card">
-                  <span className="an-sk-label">{label}</span>
-                  <span className="an-sk-value">{value}</span>
-                </div>
-              ))}
+            <div className="an-today-item" onClick={() => navigate('/admin/orders')} role="button" tabIndex={0}>
+              <span className="an-today-label">Orders today</span>
+              <div className="an-today-row">
+                <strong>{fmt(today.orders)}</strong>
+                <TrendPill trend={today.ordersTrend} />
+              </div>
+              <span className="an-today-sub">vs yesterday</span>
             </div>
 
-            <div className="an-charts-row">
-              <ChartCard
-                wide
-                title="Revenue Trajectory"
-                subtitle={
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    {TIMEFRAMES.find(t => t.value === timeframe)?.label}
-                    {trendLabel(a.revenueTrend)}
-                  </span>
-                }
-              >
-                {hasSalesData ? (
-                  <ChartBox height={280}>
-                    <LineChart data={salesData} margin={{ top: 10, right: 30, left: 5, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#2d2926" vertical={false} />
-                      <XAxis dataKey="date" tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
-                      <YAxis yAxisId="left" tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={v => `${(v / 1000).toFixed(0)}K`} />
-                      <YAxis yAxisId="right" orientation="right" tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
-                      <Tooltip {...TTP} formatter={(v, name) => name === 'revenue' ? [fmtKes(v), 'Revenue'] : [v, 'Orders']} />
-                      <Legend iconType="circle" iconSize={9} formatter={n => n === 'revenue' ? 'Revenue' : 'Orders'} wrapperStyle={{ fontSize: '0.76rem', color: '#9ca3af', paddingTop: 8 }} />
-                      <Line yAxisId="left" type="monotone" dataKey="revenue" name="revenue" stroke="#D4AF37" strokeWidth={2.5} dot={false} activeDot={{ r: 5, fill: '#D4AF37' }} />
-                      <Line yAxisId="right" type="monotone" dataKey="orders" name="orders" stroke="#3b82f6" strokeWidth={2} dot={false} activeDot={{ r: 4, fill: '#3b82f6' }} strokeDasharray="5 3" />
-                    </LineChart>
-                  </ChartBox>
-                ) : (
-                  <Empty
-                    icon="📈"
-                    msg={
-                      lastOrderDate
-                        ? `No sales in this period. Last order: ${lastOrderDate.toLocaleDateString()}. Try "All Time" or "90 Days".`
-                        : 'No sales data found for this period.'
-                    }
-                  />
-                )}
-              </ChartCard>
-
-              <ChartCard title="Fulfillment Status" subtitle="Order distribution">
-                {fulData.length > 0 ? (
-                  <ChartBox height={280}>
-                    <PieChart>
-                      <Pie data={fulData} cx="50%" cy="45%" innerRadius={65} outerRadius={95} paddingAngle={3} dataKey="value">
-                        {fulData.map((e, i) => (
-                          <Cell key={i} fill={FULFILL_COLORS[e.name] || COLORS[i]} />
-                        ))}
-                      </Pie>
-                      <Tooltip {...TTP} formatter={v => [`${v}%`, 'Share']} />
-                      <Legend iconType="circle" iconSize={9} wrapperStyle={{ fontSize: '0.76rem', color: '#9ca3af', paddingTop: 8 }} />
-                    </PieChart>
-                  </ChartBox>
-                ) : (
-                  <Empty icon="🥧" msg="No fulfillment data" />
-                )}
-              </ChartCard>
+            <div className="an-today-item" onClick={() => navigate('/admin/transactions')} role="button" tabIndex={0}>
+              <span className="an-today-label">Pending payments</span>
+              <div className="an-today-row">
+                <strong>{fmt(today.pendingPayments)}</strong>
+                <TrendPill trend={today.pendingTrend} invert />
+              </div>
+              <span className="an-today-sub">vs yesterday</span>
             </div>
-          </motion.div>
-        )}
+          </div>
 
-        {/* ══ SALES ══ */}
-        {activeTab === 'sales' && (
-          <motion.div
-            key="sa"
-            className="an-section"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-          >
-            <div className="an-kpi-grid">
-              <StatCard delay={0} icon={<FaMoneyBillWave />} color="#D4AF37" label="Revenue" value={fmtKes(a.totalRevenue)} trend={a.revenueTrend} />
-              <StatCard delay={0.06} icon={<FaShoppingCart />} color="#3b82f6" label="Orders" value={fmt(a.totalOrders)} trend={a.ordersTrend} />
-              <StatCard delay={0.12} icon={<FaChartLine />} color="#10b981" label="Avg Order" value={fmtKes(a.averageOrderValue)} />
-              <StatCard delay={0.18} icon={<FaFire />} color="#f59e0b" label="Peak Day" value={fmtKes(hasSalesData ? Math.max(...salesData.map(d => d.revenue)) : 0)} />
-            </div>
+          {/* 4 Period KPI Cards */}
+          <div className="an-kpi-grid">
+            <StatCard
+              icon={<FaMoneyBillWave />}
+              color="#D4AF37"
+              label="Revenue"
+              value={fmtKes(a.totalRevenue)}
+              trend={a.revenueTrend}
+              onClick={() => navigate('/admin/orders')}
+            />
+            <StatCard
+              icon={<FaShoppingCart />}
+              color="#3b82f6"
+              label="Paid Orders"
+              value={fmt(a.totalOrders)}
+              trend={a.ordersTrend}
+              onClick={() => navigate('/admin/orders')}
+            />
+            <StatCard
+              icon={<FaCreditCard />}
+              color="#10b981"
+              label="Avg Order Value"
+              value={fmtKes(a.averageOrderValue)}
+              trend={a.aovTrend}
+              onClick={() => setActiveSection('sales')}
+            />
+            <StatCard
+              icon={<FaUsers />}
+              color="#8b5cf6"
+              label="Active Customers"
+              value={fmt(a.activeCustomers)}
+              trend={a.activeCustomersTrend}
+              onClick={() => navigate('/admin/users')}
+            />
+          </div>
 
-            <div className="an-charts-row">
-              <ChartCard
-                wide
-                title="Revenue Trajectory"
-                subtitle={
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    Revenue &amp; Orders — {TIMEFRAMES.find(t => t.value === timeframe)?.label}
-                    {trendLabel(a.revenueTrend)}
-                  </span>
-                }
-              >
-                {hasSalesData ? (
-                  <ChartBox height={300}>
-                    <LineChart data={salesData} margin={{ top: 10, right: 30, left: 5, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#2d2926" vertical={false} />
-                      <XAxis dataKey="date" tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
-                      <YAxis yAxisId="left" tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={v => `${(v / 1000).toFixed(0)}K`} />
-                      <YAxis yAxisId="right" orientation="right" tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
-                      <Tooltip {...TTP} formatter={(v, name) => name === 'revenue' ? [fmtKes(v), 'Revenue'] : [v, 'Orders']} />
-                      <Legend iconType="circle" iconSize={9} formatter={n => n === 'revenue' ? 'Revenue' : 'Orders'} wrapperStyle={{ fontSize: '0.76rem', color: '#9ca3af', paddingTop: 8 }} />
-                      <Line yAxisId="left" type="monotone" dataKey="revenue" name="revenue" stroke="#D4AF37" strokeWidth={2.5} dot={false} activeDot={{ r: 5, fill: '#D4AF37' }} />
-                      <Line yAxisId="right" type="monotone" dataKey="orders" name="orders" stroke="#3b82f6" strokeWidth={2} dot={false} activeDot={{ r: 4, fill: '#3b82f6' }} strokeDasharray="5 3" />
-                    </LineChart>
-                  </ChartBox>
-                ) : (
-                  <Empty msg="No revenue data for this period" />
-                )}
-              </ChartCard>
-
-              <ChartCard title="Orders Per Day" subtitle="Volume trend">
-                {hasSalesData ? (
-                  <ChartBox height={300}>
-                    <BarChart data={salesData} margin={{ top: 10, right: 10, left: -15, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#2d2926" vertical={false} />
-                      <XAxis dataKey="date" tick={{ fill: '#9ca3af', fontSize: 10 }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
-                      <YAxis tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
-                      <Tooltip {...TTP} formatter={v => [v, 'Orders']} />
-                      <Bar dataKey="orders" fill="#3b82f6" radius={[5, 5, 0, 0]} />
-                    </BarChart>
-                  </ChartBox>
-                ) : (
-                  <Empty msg="No order data" />
-                )}
-              </ChartCard>
-            </div>
-
-            {catData.length > 0 && (
-              <ChartCard wide title="Category Split" subtitle="Units sold share per category">
-                <div className="an-category-row">
-                  <div style={{ width: 260, height: 260, flexShrink: 0 }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie data={catData} cx="50%" cy="50%" innerRadius={65} outerRadius={95} paddingAngle={3} dataKey="value">
-                          {catData.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
-                        </Pie>
-                        <Tooltip {...TTP} formatter={v => [`${v}%`, 'Share']} />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  </div>
-                  <div className="an-category-legend">
-                    {catData.map((cat, i) => (
-                      <div key={i} className="an-cat-row">
-                        <div className="an-cat-dot" style={{ background: COLORS[i % COLORS.length] }} />
-                        <span className="an-cat-name">{cat.name}</span>
-                        <div className="an-progress-bg">
-                          <div className="an-progress-fill" style={{ width: `${cat.value}%`, background: COLORS[i % COLORS.length] }} />
-                        </div>
-                        <span className="an-cat-pct">{cat.value}%</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </ChartCard>
-            )}
-          </motion.div>
-        )}
-
-        {/* ══ PRODUCTS ══ */}
-        {activeTab === 'products' && (
-          <motion.div
-            key="pr"
-            className="an-section"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-          >
-            <div className="an-kpi-grid">
-              <StatCard delay={0} icon={<FaCoffee />} color="#D4AF37" label="Products Sold" value={fmt(a.productsSold)} />
-              <StatCard delay={0.06} icon={<FaTrophy />} color="#f59e0b" label="Top Category" value={catData[0]?.name || '—'} />
-              <StatCard delay={0.12} icon={<FaStar />} color="#10b981" label="Best Seller" value={(topProds[0]?.name || '—').split(' ').slice(0, 2).join(' ')} />
-              <StatCard delay={0.18} icon={<FaBoxOpen />} color="#6b7280" label="Avg per Order" value={a.totalOrders > 0 ? Number((a.productsSold || 0) / (a.totalOrders || 1)).toFixed(1) : '0'} />
-            </div>
-
-            <ChartCard wide title="🏆 Top Products by Sales" subtitle="Ranked by units sold">
-              {topProds.length > 0 ? (
-                <div className="an-leaderboard">
-                  {topProds.map((p, i) => (
-                    <motion.div
-                      key={i}
-                      className={`an-leader-row${i === 0 ? ' gold' : i === 1 ? ' silver' : i === 2 ? ' bronze' : ''}`}
-                      initial={{ opacity: 0, x: -10 }}
-                      animate={{ opacity: 1, x: 0 }}
-                      transition={{ delay: i * 0.06 }}
-                    >
-                      <div className="an-leader-rank">
-                        {i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : (
-                          <span className="an-rank-num">{i + 1}</span>
-                        )}
-                      </div>
-                      <div className="an-leader-name"><strong>{p.name}</strong></div>
-                      <div className="an-leader-bar">
-                        <div className="an-progress-bg">
-                          <div className="an-progress-fill" style={{ width: `${(p.sales / maxSales) * 100}%`, background: COLORS[i % COLORS.length] }} />
-                        </div>
-                      </div>
-                      <div className="an-leader-sales">{p.sales} sold</div>
-                      <div className="an-leader-revenue">{fmtKes(p.revenue)}</div>
-                    </motion.div>
-                  ))}
-                </div>
+          {/* 1 Chart + Needs Attention List */}
+          <div className="an-dash-split">
+            <Panel
+              title="Revenue & Paid Orders"
+              subtitle="Daily performance for selected period"
+              className="an-dash-chart"
+            >
+              {hasSalesSeries ? (
+                <ChartBox height={290}>
+                  <LineChart data={salesSeries} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border-light)" vertical={false} />
+                    <XAxis dataKey="date" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
+                    <YAxis yAxisId="left" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={v => `${(v / 1000).toFixed(0)}K`} />
+                    <YAxis yAxisId="right" orientation="right" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
+                    <Tooltip {...TTP} formatter={(v, name) => name === 'revenue' ? [fmtKes(v), 'Revenue'] : [v, 'Paid Orders']} />
+                    <Legend iconType="circle" iconSize={8} formatter={n => n === 'revenue' ? 'Revenue' : 'Paid Orders'} wrapperStyle={{ fontSize: '0.78rem', paddingTop: 8 }} />
+                    <Line yAxisId="left" type="monotone" dataKey="revenue" name="revenue" stroke="#D4AF37" strokeWidth={2.5} dot={false} activeDot={{ r: 5 }} />
+                    <Line yAxisId="right" type="monotone" dataKey="orders" name="orders" stroke="#3b82f6" strokeWidth={2} dot={false} activeDot={{ r: 4 }} strokeDasharray="5 3" />
+                  </LineChart>
+                </ChartBox>
               ) : (
-                <Empty icon="☕" msg="No product sales in this period" />
+                <Empty
+                  msg={
+                    lastOrderDate
+                      ? `No paid orders in this period. Last paid order: ${lastOrderDate.toLocaleDateString()}.`
+                      : 'No paid orders recorded yet.'
+                  }
+                />
               )}
-            </ChartCard>
+            </Panel>
 
-            {catData.length > 0 && (
-              <ChartCard wide title="Sales by Category">
-                <ChartBox height={260}>
-                  <BarChart data={catData} margin={{ top: 10, right: 20, left: 5, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#2d2926" vertical={false} />
-                    <XAxis dataKey="name" tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} />
-                    <YAxis tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={v => `${v}%`} />
-                    <Tooltip {...TTP} formatter={v => [`${v}%`, 'Share']} />
+            <Panel title="Needs Attention" subtitle="Items requiring action">
+              <div className="an-attention-list">
+                <button
+                  type="button"
+                  className="an-attention-row"
+                  onClick={() => navigate('/admin/orders')}
+                >
+                  <div className="an-attention-info">
+                    <strong>Orders awaiting shipment</strong>
+                    <span>Paid orders not yet shipped</span>
+                  </div>
+                  <div className="an-attention-right">
+                    <span className={`an-count-pill${(attention.awaitingShipment || 0) > 0 ? ' warn' : ''}`}>
+                      {fmt(attention.awaitingShipment)}
+                    </span>
+                    <FaChevronRight />
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  className="an-attention-row"
+                  onClick={() => setActiveSection('payments')}
+                >
+                  <div className="an-attention-info">
+                    <strong>Failed or expired M-Pesa payments</strong>
+                    <span>Review failed checkouts</span>
+                  </div>
+                  <div className="an-attention-right">
+                    <span className={`an-count-pill${(attention.failedPayments || 0) > 0 ? ' danger' : ''}`}>
+                      {fmt(attention.failedPayments)}
+                    </span>
+                    <FaChevronRight />
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  className="an-attention-row"
+                  onClick={() => setActiveSection('inventory')}
+                >
+                  <div className="an-attention-info">
+                    <strong>Low &amp; out-of-stock products</strong>
+                    <span>Products needing restock</span>
+                  </div>
+                  <div className="an-attention-right">
+                    <span className={`an-count-pill${(attention.lowAndOutStock || 0) > 0 ? ' warn' : ''}`}>
+                      {fmt(attention.lowAndOutStock)}
+                    </span>
+                    <FaChevronRight />
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  className="an-attention-row"
+                  onClick={() => { setActiveSection('advanced'); setAdvancedSubTab('abandoned'); }}
+                >
+                  <div className="an-attention-info">
+                    <strong>Open abandoned carts</strong>
+                    <span>{fmtKes(attention.abandonedCarts?.value)} potential revenue</span>
+                  </div>
+                  <div className="an-attention-right">
+                    <span className={`an-count-pill${(attention.abandonedCarts?.count || 0) > 0 ? ' neutral' : ''}`}>
+                      {fmt(attention.abandonedCarts?.count)}
+                    </span>
+                    <FaChevronRight />
+                  </div>
+                </button>
+              </div>
+            </Panel>
+          </div>
+
+          {/* Top 5 Products by Revenue */}
+          <Panel
+            title="Top 5 Products by Revenue"
+            action={
+              <button type="button" className="an-link-btn" onClick={() => setActiveSection('sales')}>
+                View all sales <FaChevronRight />
+              </button>
+            }
+          >
+            {top5ByRevenue.length > 0 ? (
+              <div className="an-table-wrap">
+                <table className="an-table">
+                  <thead>
+                    <tr><th>#</th><th>Product</th><th>Units Sold</th><th>Revenue</th></tr>
+                  </thead>
+                  <tbody>
+                    {top5ByRevenue.map((p, i) => (
+                      <tr key={i} className="an-row-link" onClick={() => navigate('/admin/products')}>
+                        <td>{i + 1}</td>
+                        <td><strong>{p.name}</strong></td>
+                        <td>{fmt(p.sales)}</td>
+                        <td><strong>{fmtKes(p.revenue)}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Empty msg="No product sales in this period." />
+            )}
+          </Panel>
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════════
+          2. SALES
+      ════════════════════════════════════════════════════════════ */}
+      {activeSection === 'sales' && (
+        <div className="an-section">
+          <div className="an-kpi-grid">
+            <StatCard icon={<FaMoneyBillWave />} color="#D4AF37" label="Revenue" value={fmtKes(a.totalRevenue)} trend={a.revenueTrend} onClick={() => navigate('/admin/orders')} />
+            <StatCard icon={<FaShoppingCart />} color="#3b82f6" label="Paid Orders" value={fmt(a.totalOrders)} trend={a.ordersTrend} onClick={() => navigate('/admin/orders')} />
+            <StatCard icon={<FaCreditCard />} color="#10b981" label="Avg Order Value" value={fmtKes(a.averageOrderValue)} trend={a.aovTrend} />
+            <StatCard icon={<FaBox />} color="#8b5cf6" label="Products Sold" value={fmt(a.productsSold)} trend={a.productsTrend} sub="units" onClick={() => navigate('/admin/products')} />
+          </div>
+
+          <Panel title="Revenue Trend" subtitle="Daily paid revenue">
+            {hasSalesSeries ? (
+              <ChartBox height={280}>
+                <LineChart data={salesSeries} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border-light)" vertical={false} />
+                  <XAxis dataKey="date" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
+                  <YAxis tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={v => `${(v / 1000).toFixed(0)}K`} />
+                  <Tooltip {...TTP} formatter={(v) => [fmtKes(v), 'Revenue']} />
+                  <Line type="monotone" dataKey="revenue" stroke="#D4AF37" strokeWidth={2.5} dot={false} activeDot={{ r: 5 }} />
+                </LineChart>
+              </ChartBox>
+            ) : (
+              <Empty msg="No revenue data for this period." />
+            )}
+          </Panel>
+
+          <Panel
+            title="Top Products"
+            subtitle="Ranked by revenue"
+            action={
+              topProductsAll.length > 8 && (
+                <button
+                  type="button"
+                  className="an-link-btn"
+                  onClick={() => setShowAllProducts(v => !v)}
+                >
+                  {showAllProducts ? 'Show top 8' : `View all (${topProductsAll.length})`}
+                </button>
+              )
+            }
+          >
+            {displayedSalesProducts.length > 0 ? (
+              <div className="an-table-wrap">
+                <table className="an-table">
+                  <thead>
+                    <tr><th>Rank</th><th>Product</th><th>Units</th><th>Revenue</th></tr>
+                  </thead>
+                  <tbody>
+                    {displayedSalesProducts.map((p, i) => (
+                      <tr key={i} className="an-row-link" onClick={() => navigate('/admin/products')}>
+                        <td>{i + 1}</td>
+                        <td><strong>{p.name}</strong></td>
+                        <td>{fmt(p.sales)}</td>
+                        <td><strong>{fmtKes(p.revenue)}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Empty msg="No product sales in this period." />
+            )}
+          </Panel>
+
+          <div className="an-two-col">
+            <Panel title="Category Split" subtitle="Share of units sold">
+              {catData.length > 0 ? (
+                <ChartBox height={250}>
+                  <BarChart data={catData} margin={{ top: 10, right: 16, left: -10, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border-light)" vertical={false} />
+                    <XAxis dataKey="name" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={v => `${v}%`} />
+                    <Tooltip {...TTP} formatter={(v, _n, item) => [`${v}% (${fmt(item?.payload?.units)} units)`, 'Share']} />
                     <Bar dataKey="value" radius={[6, 6, 0, 0]}>
                       {catData.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
                     </Bar>
                   </BarChart>
                 </ChartBox>
-              </ChartCard>
-            )}
-          </motion.div>
-        )}
+              ) : (
+                <Empty msg="No category data for this period." />
+              )}
+            </Panel>
 
-        {/* ══ CUSTOMERS ══ */}
-        {activeTab === 'customers' && (
-          <motion.div
-            key="cu"
-            className="an-section"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-          >
-            {customers === null ? <TabLoader /> : (
-              <>
-                <div className="an-kpi-grid">
-                  <StatCard delay={0} icon={<FaUsers />} color="#8b5cf6" label="Total" value={fmt(customers.summary?.total)} />
-                  <StatCard delay={0.06} icon={<FaUserPlus />} color="#3b82f6" label="New" value={fmt(customers.summary?.new)} sub={fmtPct(customers.summary?.newRate)} />
-                  <StatCard delay={0.12} icon={<FaUserCheck />} color="#10b981" label="Returning" value={fmt(customers.summary?.returning)} sub={fmtPct(customers.summary?.returningRate)} />
-                  <StatCard delay={0.18} icon={<FaMoneyBillWave />} color="#D4AF37" label="CLV" value={fmtKes(customers.summary?.clv)} />
-                </div>
-
-                <div className="an-charts-row">
-                  <ChartCard title="New vs Returning" subtitle="Customer type split">
-                    <ChartBox height={280}>
-                      <PieChart>
-                        <Pie
-                          data={[
-                            { name: 'New', value: customers.summary?.new || 0 },
-                            { name: 'Returning', value: customers.summary?.returning || 0 },
-                          ]}
-                          cx="50%" cy="45%" innerRadius={65} outerRadius={95} paddingAngle={3} dataKey="value"
-                        >
-                          <Cell fill="#3b82f6" />
-                          <Cell fill="#10b981" />
-                        </Pie>
-                        <Tooltip {...TTP} />
-                        <Legend iconType="circle" iconSize={9} wrapperStyle={{ fontSize: '0.76rem', color: '#9ca3af', paddingTop: 8 }} />
-                      </PieChart>
-                    </ChartBox>
-                  </ChartCard>
-
-                  <ChartCard wide title="New Customer Signups" subtitle="Monthly trend">
-                    {customers.newCustomerTrend?.length > 0 ? (
-                      <ChartBox height={280}>
-                        <BarChart data={customers.newCustomerTrend} margin={{ top: 10, right: 15, left: -15, bottom: 0 }}>
-                          <CartesianGrid strokeDasharray="3 3" stroke="#2d2926" vertical={false} />
-                          <XAxis dataKey="month" tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} />
-                          <YAxis tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
-                          <Tooltip {...TTP} formatter={v => [v, 'New Customers']} />
-                          <Bar dataKey="count" fill="#8b5cf6" radius={[5, 5, 0, 0]} />
-                        </BarChart>
-                      </ChartBox>
-                    ) : (
-                      <Empty msg="No trend data yet" />
-                    )}
-                  </ChartCard>
-                </div>
-
-                {customers.topReturning?.length > 0 && (
-                  <ChartCard
-                    wide
-                    title="Top Returning Customers"
-                    action={
-                      <button className="an-export-btn" onClick={exportCusts} disabled={exporting}>
-                        <FaDownload /> CSV
-                      </button>
-                    }
-                  >
+            <Panel title="Coupons" subtitle="Promo code performance">
+              {coupons === null ? (
+                <TabLoader />
+              ) : (
+                <div className="an-compact-panel">
+                  <div className="an-mini-kpis">
+                    <div className="an-mini-kpi">
+                      <span>Uses</span>
+                      <strong>{fmt(coupons.summary?.totalCouponsUsed)}</strong>
+                    </div>
+                    <div className="an-mini-kpi">
+                      <span>Discount Given</span>
+                      <strong className="an-neg">{fmtKes(coupons.summary?.totalDiscountGiven)}</strong>
+                    </div>
+                    <div className="an-mini-kpi">
+                      <span>Revenue</span>
+                      <strong>{fmtKes(coupons.summary?.totalCouponRevenue)}</strong>
+                    </div>
+                  </div>
+                  {coupons.coupons?.length > 0 ? (
                     <div className="an-table-wrap">
                       <table className="an-table">
                         <thead>
-                          <tr><th>#</th><th>Name</th><th>Email</th><th>Orders</th><th>Spent</th></tr>
+                          <tr><th>Code</th><th>Uses</th><th>Discount</th><th>Revenue</th></tr>
                         </thead>
                         <tbody>
-                          {customers.topReturning.map((c, i) => (
+                          {coupons.coupons.slice(0, 5).map((c, i) => (
                             <tr key={i}>
-                              <td>{i + 1}</td>
-                              <td><strong>{c.name}</strong></td>
-                              <td className="an-muted">{c.email}</td>
-                              <td>
-                                <span className="an-badge" style={{ background: '#3b82f622', color: '#3b82f6', border: '1px solid #3b82f644' }}>
-                                  {c.orders}
-                                </span>
-                              </td>
-                              <td><strong>{fmtKes(c.spent)}</strong></td>
+                              <td><code className="an-code">{c.code}</code></td>
+                              <td>{fmt(c.uses)}</td>
+                              <td className="an-neg">-{fmtKes(c.totalDiscount)}</td>
+                              <td><strong>{fmtKes(c.totalRevenue)}</strong></td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
                     </div>
-                  </ChartCard>
+                  ) : (
+                    <Empty msg="No coupons used in this period." />
+                  )}
+                </div>
+              )}
+            </Panel>
+          </div>
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════════
+          3. CUSTOMERS
+      ════════════════════════════════════════════════════════════ */}
+      {activeSection === 'customers' && (
+        <div className="an-section">
+          {customers === null ? <TabLoader /> : (
+            <>
+              <div className="an-kpi-grid an-kpi-grid--5">
+                <StatCard icon={<FaUsers />} color="#8b5cf6" label="Total Buyers" value={fmt(customers.summary?.total)} trend={customers.summary?.trends?.total} onClick={() => navigate('/admin/users')} />
+                <StatCard icon={<FaUserPlus />} color="#3b82f6" label="New Buyers" value={fmt(customers.summary?.new)} trend={customers.summary?.trends?.new} sub={fmtPct(customers.summary?.newRate)} onClick={() => navigate('/admin/users')} />
+                <StatCard icon={<FaUserCheck />} color="#10b981" label="Returning" value={fmt(customers.summary?.returning)} trend={customers.summary?.trends?.returning} sub={fmtPct(customers.summary?.returningRate)} onClick={() => navigate('/admin/users')} />
+                <StatCard icon={<FaCheckCircle />} color="#06b6d4" label="Retention Rate" value={fmtPct(customers.summary?.retentionRate ?? customers.summary?.returningRate)} trend={customers.summary?.trends?.retentionRate} />
+                <StatCard icon={<FaMoneyBillWave />} color="#D4AF37" label="CLV" value={fmtKes(customers.summary?.clv)} trend={customers.summary?.trends?.clv} />
+              </div>
+
+              <Panel title="New vs Returning Buyers" subtitle="Share of first-time vs repeat customers">
+                {(customers.summary?.new || 0) + (customers.summary?.returning || 0) > 0 ? (
+                  <ChartBox height={260}>
+                    <PieChart>
+                      <Pie
+                        data={[
+                          { name: 'New', value: customers.summary?.new || 0 },
+                          { name: 'Returning', value: customers.summary?.returning || 0 },
+                        ]}
+                        cx="50%" cy="46%" innerRadius={64} outerRadius={92} paddingAngle={3} dataKey="value"
+                      >
+                        <Cell fill="#3b82f6" />
+                        <Cell fill="#10b981" />
+                      </Pie>
+                      <Tooltip {...TTP} />
+                      <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: '0.78rem', paddingTop: 8 }} />
+                    </PieChart>
+                  </ChartBox>
+                ) : (
+                  <Empty msg="No buyer activity in this period." />
                 )}
-              </>
-            )}
-          </motion.div>
-        )}
+              </Panel>
 
-        {/* ══ PAYMENTS ══ */}
-        {activeTab === 'payments' && (
-          <motion.div
-            key="pa"
-            className="an-section"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-          >
-            {payments === null ? <TabLoader /> : (
-              <>
-                <div className="an-kpi-grid">
-                  <StatCard delay={0} icon={<FaCheckCircle />} color="#10b981" label="Successful" value={fmt(payments.summary?.paid)} sub={fmtKes(payments.summary?.totalRevenue)} />
-                  <StatCard delay={0.06} icon={<FaTimesCircle />} color="#ef4444" label="Failed" value={fmt(payments.summary?.failed)} sub={fmtPct(payments.summary?.failureRate) + ' rate'} />
-                  <StatCard delay={0.12} icon={<FaUndo />} color="#f59e0b" label="Refunded" value={fmt(payments.summary?.refunded)} sub={fmtKes(payments.summary?.refundedAmount)} />
-                  <StatCard delay={0.18} icon={<FaShoppingCart />} color="#6b7280" label="Pending" value={fmt(payments.summary?.pending)} />
-                </div>
+              <Panel
+                title="Top Returning Customers"
+                subtitle="Repeat buyers ranked by order count"
+                action={
+                  <button type="button" className="an-export-btn" onClick={handleExportCSV} disabled={exporting}>
+                    <FaDownload /> Customers CSV
+                  </button>
+                }
+              >
+                {customers.topReturning?.length > 0 ? (
+                  <div className="an-table-wrap">
+                    <table className="an-table">
+                      <thead>
+                        <tr><th>Name</th><th>Email</th><th>Orders</th><th>Total Spent</th></tr>
+                      </thead>
+                      <tbody>
+                        {customers.topReturning.map((c, i) => (
+                          <tr key={i} className="an-row-link" onClick={() => navigate('/admin/users')}>
+                            <td><strong>{c.name}</strong></td>
+                            <td className="an-muted">{c.email}</td>
+                            <td>{fmt(c.orders)}</td>
+                            <td><strong>{fmtKes(c.spent)}</strong></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <Empty msg="No returning customers in this period." />
+                )}
+              </Panel>
+            </>
+          )}
+        </div>
+      )}
 
-                <div className="an-charts-row">
-                  <ChartCard title="Revenue by Method" subtitle="Payment channel breakdown">
-                    {payments.paymentMethods?.length > 0 ? (
-                      <ChartBox height={280}>
-                        <PieChart>
-                          <Pie data={payments.paymentMethods} cx="50%" cy="45%" innerRadius={65} outerRadius={95} paddingAngle={3} dataKey="revenue" nameKey="name">
-                            {payments.paymentMethods.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
-                          </Pie>
-                          <Tooltip {...TTP} formatter={v => [fmtKes(v), 'Revenue']} />
-                          <Legend iconType="circle" iconSize={9} wrapperStyle={{ fontSize: '0.76rem', color: '#9ca3af', paddingTop: 8 }} />
-                        </PieChart>
-                      </ChartBox>
-                    ) : (
-                      <Empty icon="💳" msg="No payment method data" />
-                    )}
-                  </ChartCard>
+      {/* ════════════════════════════════════════════════════════════
+          4. PAYMENTS
+      ════════════════════════════════════════════════════════════ */}
+      {activeSection === 'payments' && (
+        <div className="an-section">
+          {payments === null ? <TabLoader /> : (
+            <>
+              <div className="an-kpi-grid">
+                <StatCard icon={<FaCheckCircle />} color="#10b981" label="Successful" value={fmt(payments.summary?.paid)} trend={payments.summary?.trends?.paid} sub={fmtKes(payments.summary?.totalRevenue)} onClick={() => navigate('/admin/transactions')} />
+                <StatCard icon={<FaTimesCircle />} color="#ef4444" label="Failed / Expired" value={fmt(payments.summary?.failed)} trend={payments.summary?.trends?.failed} invertTrend sub={`${fmtPct(payments.summary?.failureRate)} rate`} onClick={() => navigate('/admin/transactions')} />
+                <StatCard icon={<FaUndo />} color="#f59e0b" label="Refunded" value={fmt(payments.summary?.refunded)} trend={payments.summary?.trends?.refunded} invertTrend sub={fmtKes(payments.summary?.refundedAmount)} onClick={() => navigate('/admin/transactions')} />
+                <StatCard icon={<FaShoppingCart />} color="#6b7280" label="Pending" value={fmt(payments.summary?.pending)} trend={payments.summary?.trends?.pending} invertTrend onClick={() => navigate('/admin/transactions')} />
+              </div>
 
-                  <ChartCard wide title="Monthly Payment Trend" subtitle="Paid vs Failed vs Refunded">
-                    {payments.monthlyTrend?.length > 0 ? (
-                      <ChartBox height={280}>
-                        <BarChart data={payments.monthlyTrend} margin={{ top: 10, right: 15, left: -15, bottom: 0 }}>
-                          <CartesianGrid strokeDasharray="3 3" stroke="#2d2926" vertical={false} />
-                          <XAxis dataKey="month" tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} />
-                          <YAxis tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
-                          <Tooltip {...TTP} />
-                          <Legend iconType="circle" iconSize={9} wrapperStyle={{ fontSize: '0.76rem', color: '#9ca3af' }} />
-                          <Bar dataKey="paid" name="Paid" fill="#10b981" radius={[4, 4, 0, 0]} />
-                          <Bar dataKey="failed" name="Failed" fill="#ef4444" radius={[4, 4, 0, 0]} />
-                          <Bar dataKey="refunded" name="Refunded" fill="#f59e0b" radius={[4, 4, 0, 0]} />
-                        </BarChart>
-                      </ChartBox>
-                    ) : (
-                      <Empty msg="No trend data" />
-                    )}
-                  </ChartCard>
-                </div>
+              <div className="an-two-col">
+                <Panel title="Revenue by Method" subtitle="M-Pesa STK, Paybill, Card, COD">
+                  {payments.paymentMethods?.length > 0 ? (
+                    <ChartBox height={260}>
+                      <PieChart>
+                        <Pie data={payments.paymentMethods} cx="50%" cy="46%" innerRadius={62} outerRadius={90} paddingAngle={3} dataKey="revenue" nameKey="name">
+                          {payments.paymentMethods.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
+                        </Pie>
+                        <Tooltip {...TTP} formatter={v => [fmtKes(v), 'Revenue']} />
+                        <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: '0.78rem', paddingTop: 8 }} />
+                      </PieChart>
+                    </ChartBox>
+                  ) : (
+                    <Empty msg="No paid transactions in this period." />
+                  )}
+                </Panel>
 
-                {payments.recentRefunds?.length > 0 && (
-                  <ChartCard wide title="Recent Refunds">
+                <Panel title="Monthly Payment Trend" subtitle="Paid vs Failed vs Refunded">
+                  {payments.monthlyTrend?.length > 0 ? (
+                    <ChartBox height={260}>
+                      <BarChart data={payments.monthlyTrend} margin={{ top: 10, right: 12, left: -15, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="var(--border-light)" vertical={false} />
+                        <XAxis dataKey="month" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} />
+                        <YAxis tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
+                        <Tooltip {...TTP} />
+                        <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: '0.78rem' }} />
+                        <Bar dataKey="paid" name="Paid" fill="#10b981" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="failed" name="Failed" fill="#ef4444" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="refunded" name="Refunded" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ChartBox>
+                  ) : (
+                    <Empty msg="No monthly payment trend data." />
+                  )}
+                </Panel>
+              </div>
+
+              <div className="an-two-col">
+                <Panel title="M-Pesa Failure Reasons" subtitle="This week vs last week">
+                  {mpesaFailures?.length > 0 ? (
+                    <div className="an-table-wrap">
+                      <table className="an-table">
+                        <thead>
+                          <tr><th>Reason</th><th>This Week</th><th>Last Week</th><th>Change</th></tr>
+                        </thead>
+                        <tbody>
+                          {mpesaFailures.map((f, i) => (
+                            <tr key={i}>
+                              <td>{f.reason}</td>
+                              <td><strong>{fmt(f.thisWeek)}</strong></td>
+                              <td className="an-muted">{fmt(f.lastWeek)}</td>
+                              <td className={f.delta > 0 ? 'an-neg' : f.delta < 0 ? 'an-pos' : 'an-muted'}>
+                                {f.delta > 0 ? `+${f.delta}` : f.delta}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <Empty msg="No M-Pesa failure reasons recorded this week." />
+                  )}
+                </Panel>
+
+                <Panel
+                  title="Abandoned Carts"
+                  subtitle="Checkout drop-off summary"
+                  action={
+                    <button
+                      type="button"
+                      className="an-link-btn"
+                      onClick={handleToggleReconciliation}
+                    >
+                      <FaBalanceScale /> Reconciliation
+                    </button>
+                  }
+                >
+                  <div className="an-mini-kpis">
+                    <div className="an-mini-kpi">
+                      <span>Abandoned</span>
+                      <strong>{fmt(abandoned?.abandonedCount)}</strong>
+                    </div>
+                    <div className="an-mini-kpi">
+                      <span>Lost Revenue</span>
+                      <strong className="an-warn">{fmtKes(abandoned?.abandonedRevenue)}</strong>
+                    </div>
+                    <div className="an-mini-kpi">
+                      <span>Completion Rate</span>
+                      <strong className="an-pos">{fmtPct(abandoned?.checkoutCompletionRate)}</strong>
+                    </div>
+                  </div>
+                  <div style={{ marginTop: '0.9rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    <span className="an-muted" style={{ fontSize: '0.82rem' }}>
+                      Abandonment rate: {fmtPct(abandoned?.cartAbandonmentRate)}
+                    </span>
+                    <button
+                      type="button"
+                      className="an-link-btn"
+                      onClick={() => { setActiveSection('advanced'); setAdvancedSubTab('abandoned'); }}
+                    >
+                      Inspect abandoned carts <FaChevronRight />
+                    </button>
+                  </div>
+                </Panel>
+              </div>
+
+              {showReconciliation && (
+                <Panel
+                  title="Payment Reconciliation Report"
+                  subtitle="Gateway transactions vs order ledger"
+                  action={
+                    <button type="button" className="an-link-btn" onClick={() => setShowReconciliation(false)}>
+                      Close
+                    </button>
+                  }
+                >
+                  {reconciliation ? (
+                    <div className="an-mini-kpis">
+                      <div className="an-mini-kpi">
+                        <span>Matched</span>
+                        <strong className="an-pos">{fmt(reconciliation.matchedCount ?? reconciliation.summary?.matched ?? 0)}</strong>
+                      </div>
+                      <div className="an-mini-kpi">
+                        <span>Unmatched / Discrepancies</span>
+                        <strong className="an-neg">{fmt(reconciliation.discrepancyCount ?? reconciliation.summary?.discrepancies ?? 0)}</strong>
+                      </div>
+                      <div className="an-mini-kpi">
+                        <span>Reconciled Volume</span>
+                        <strong>{fmtKes(reconciliation.totalReconciled ?? reconciliation.summary?.totalVolume ?? payments.summary?.totalRevenue)}</strong>
+                      </div>
+                    </div>
+                  ) : (
+                    <TabLoader />
+                  )}
+                </Panel>
+              )}
+
+              <div className="an-two-col">
+                <Panel title="Recent Failed / Expired Payments">
+                  {payments.recentFailed?.length > 0 ? (
                     <div className="an-table-wrap">
                       <table className="an-table">
                         <thead>
                           <tr><th>Order</th><th>Customer</th><th>Amount</th><th>Method</th><th>Date</th></tr>
                         </thead>
                         <tbody>
-                          {payments.recentRefunds.map((r, i) => (
-                            <tr key={i}>
-                              <td><code style={{ color: '#D4AF37' }}>#{r.orderNumber}</code></td>
+                          {payments.recentFailed.map((r, i) => (
+                            <tr key={i} className="an-row-link" onClick={() => navigate('/admin/orders')}>
+                              <td><code className="an-code">#{r.orderNumber}</code></td>
                               <td>{r.customer}</td>
-                              <td style={{ color: '#ef4444' }}>- {fmtKes(r.amount)}</td>
+                              <td className="an-neg">{fmtKes(r.amount)}</td>
                               <td className="an-muted">{r.method}</td>
                               <td className="an-muted">{r.date ? new Date(r.date).toLocaleDateString() : '—'}</td>
                             </tr>
@@ -868,202 +1171,180 @@ const Analytics = () => {
                         </tbody>
                       </table>
                     </div>
-                  </ChartCard>
-                )}
-              </>
-            )}
-          </motion.div>
-        )}
-
-        {/* ══ INVENTORY ══ */}
-        {activeTab === 'inventory' && (
-          <motion.div
-            key="iv"
-            className="an-section"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-          >
-            {inventory === null ? <TabLoader /> : (
-              <>
-                <div className="an-kpi-grid">
-                  <StatCard delay={0} icon={<FaBox />} color="#3b82f6" label="Total Products" value={fmt(inventory.summary?.total)} />
-                  <StatCard delay={0.06} icon={<FaCheckCircle />} color="#10b981" label="In Stock" value={fmt(inventory.summary?.inStock)} />
-                  <StatCard delay={0.12} icon={<FaExclamationTriangle />} color="#f59e0b" label="Low Stock" value={fmt(inventory.summary?.lowStock)} sub="≤ 10 units" />
-                  <StatCard delay={0.18} icon={<FaTimesCircle />} color="#ef4444" label="Out of Stock" value={fmt(inventory.summary?.outOfStock)} />
-                </div>
-
-                <div className="an-secondary-kpis">
-                  <div className="an-secondary-card" style={{ gridColumn: 'span 4' }}>
-                    <span className="an-sk-label">Total Inventory Value</span>
-                    <span className="an-sk-value" style={{ fontSize: '1.8rem' }}>
-                      {fmtKes(inventory.summary?.totalInventoryValue)}
-                    </span>
-                  </div>
-                </div>
-
-                <ChartCard wide title="Stock Levels" subtitle="Top 15 products by current stock">
-                  {inventory.stockList?.length > 0 ? (
-                    <ChartBox height={Math.max(300, Math.min(inventory.stockList.length, 15) * 38 + 80)}>
-                      <BarChart
-                        data={inventory.stockList.slice(0, 15)}
-                        layout="vertical"
-                        margin={{ top: 5, right: 30, left: 130, bottom: 5 }}
-                      >
-                        <CartesianGrid strokeDasharray="3 3" stroke="#2d2926" horizontal={false} />
-                        <XAxis type="number" tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} />
-                        <YAxis type="category" dataKey="name" tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} width={130} />
-                        <Tooltip {...TTP} formatter={v => [v, 'Units']} />
-                        <Bar dataKey="stock" radius={[0, 6, 6, 0]}>
-                          {inventory.stockList.slice(0, 15).map((p, i) => (
-                            <Cell key={i} fill={p.status === 'out' ? '#ef4444' : p.status === 'low' ? '#f59e0b' : '#10b981'} />
-                          ))}
-                        </Bar>
-                      </BarChart>
-                    </ChartBox>
                   ) : (
-                    <Empty icon="📦" msg="No products found" />
+                    <Empty msg="No failed or expired payments in this period." />
                   )}
-                </ChartCard>
+                </Panel>
 
-                {inventory.lowStockItems?.length > 0 && (
-                  <ChartCard wide title="⚠️ Low Stock Alerts" subtitle="Products that need restocking">
+                <Panel title="Recent Refunds">
+                  {payments.recentRefunds?.length > 0 ? (
                     <div className="an-table-wrap">
                       <table className="an-table">
                         <thead>
-                          <tr><th>Product</th><th>Category</th><th>Stock</th></tr>
+                          <tr><th>Order</th><th>Customer</th><th>Amount</th><th>Method</th><th>Date</th></tr>
                         </thead>
                         <tbody>
-                          {inventory.lowStockItems.map((p, i) => (
-                            <tr key={i}>
-                              <td><strong>{p.name}</strong></td>
-                              <td className="an-muted">{p.category || '—'}</td>
-                              <td><strong style={{ color: '#f59e0b' }}>{p.stock} units</strong></td>
+                          {payments.recentRefunds.map((r, i) => (
+                            <tr key={i} className="an-row-link" onClick={() => navigate('/admin/orders')}>
+                              <td><code className="an-code">#{r.orderNumber}</code></td>
+                              <td>{r.customer}</td>
+                              <td className="an-neg">-{fmtKes(r.amount)}</td>
+                              <td className="an-muted">{r.method}</td>
+                              <td className="an-muted">{r.date ? new Date(r.date).toLocaleDateString() : '—'}</td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
                     </div>
-                  </ChartCard>
-                )}
-              </>
-            )}
-          </motion.div>
-        )}
+                  ) : (
+                    <Empty msg="No refunds in this period." />
+                  )}
+                </Panel>
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
-        {/* ══ FUNNEL ══ */}
-        {activeTab === 'funnel' && (
-          <motion.div
-            key="fn"
-            className="an-section"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-          >
-            {funnel === null ? <TabLoader /> : (
+      {/* ════════════════════════════════════════════════════════════
+          5. INVENTORY
+      ════════════════════════════════════════════════════════════ */}
+      {activeSection === 'inventory' && (
+        <div className="an-section">
+          {inventory === null ? <TabLoader /> : (
+            <>
+              <div className="an-kpi-grid an-kpi-grid--5">
+                <StatCard icon={<FaBox />} color="#3b82f6" label="Total Products" value={fmt(inventory.summary?.total)} onClick={() => navigate('/admin/products')} />
+                <StatCard icon={<FaCheckCircle />} color="#10b981" label="In Stock" value={fmt(inventory.summary?.inStock)} onClick={() => navigate('/admin/products')} />
+                <StatCard icon={<FaExclamationTriangle />} color="#f59e0b" label="Low Stock" value={fmt(inventory.summary?.lowStock)} onClick={() => navigate('/admin/products?tab=inventory')} />
+                <StatCard icon={<FaTimesCircle />} color="#ef4444" label="Out of Stock" value={fmt(inventory.summary?.outOfStock)} onClick={() => navigate('/admin/products?tab=inventory')} />
+                <StatCard icon={<FaMoneyBillWave />} color="#D4AF37" label="Inventory Value" value={fmtKes(inventory.summary?.totalInventoryValue)} />
+              </div>
+
+              <Panel
+                title="Needs Restocking"
+                subtitle="Sorted by urgency (out of stock first, then lowest available)"
+              >
+                {needsRestocking.length > 0 ? (
+                  <div className="an-table-wrap">
+                    <table className="an-table">
+                      <thead>
+                        <tr><th>Product</th><th>Category</th><th>Available</th><th>Reserved</th><th>Status</th></tr>
+                      </thead>
+                      <tbody>
+                        {needsRestocking.map((p, i) => (
+                          <tr key={p.id || i} className="an-row-link" onClick={() => navigate('/admin/products')}>
+                            <td><strong>{p.name}</strong></td>
+                            <td className="an-muted">{p.category || 'Uncategorized'}</td>
+                            <td><strong>{fmt(p.stock)}</strong></td>
+                            <td className="an-muted">{fmt(p.reservedStock)}</td>
+                            <td>
+                              <span className={`an-status-badge ${p.status === 'out' ? 'out' : 'low'}`}>
+                                {p.status === 'out' ? 'Out of Stock' : 'Low Stock'}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <Empty msg="All products are sufficiently stocked." />
+                )}
+              </Panel>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════════
+          6. STATEMENTS (Unchanged ReportsManagement.jsx)
+      ════════════════════════════════════════════════════════════ */}
+      {activeSection === 'statements' && (
+        <div className="an-section">
+          <ReportsManagement />
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════════
+          ADVANCED (Secondary: Funnel & Abandoned)
+      ════════════════════════════════════════════════════════════ */}
+      {activeSection === 'advanced' && (
+        <div className="an-section">
+          <div className="an-subtabs">
+            <button
+              type="button"
+              className={`an-subtab${advancedSubTab === 'funnel' ? ' active' : ''}`}
+              onClick={() => setAdvancedSubTab('funnel')}
+            >
+              Checkout Funnel
+            </button>
+            <button
+              type="button"
+              className={`an-subtab${advancedSubTab === 'abandoned' ? ' active' : ''}`}
+              onClick={() => setAdvancedSubTab('abandoned')}
+            >
+              Abandoned Carts
+            </button>
+          </div>
+
+          {advancedSubTab === 'funnel' && (
+            funnel === null ? <TabLoader /> : (
               <>
                 <div className="an-kpi-grid">
-                  <StatCard delay={0} icon={<FaBoxOpen />} color="#3b82f6" label="Product Views" value={fmt(funnel.uniqueSessions?.product_viewed)} sub={`${fmt(funnel.totals?.product_viewed)} total events`} />
-                  <StatCard delay={0.06} icon={<FaShoppingCart />} color="#f59e0b" label="Checkouts Started" value={fmt(funnel.uniqueSessions?.checkout_started)} sub={`${fmt(funnel.uniqueSessions?.details_completed)} completed details`} />
-                  <StatCard delay={0.12} icon={<FaCreditCard />} color="#8b5cf6" label="STK Prompts Sent" value={fmt(funnel.uniqueSessions?.payment_requested)} sub={`${fmt(funnel.uniqueSessions?.payment_failed)} failed attempts`} />
-                  <StatCard delay={0.18} icon={<FaCheckCircle />} color="#10b981" label="Paid Conversions" value={fmt(funnel.uniqueSessions?.payment_succeeded)} sub={fmtPct(funnel.steps?.find(s => s.event === 'payment_succeeded')?.overallConversionPct || 0) + ' of product viewers'} />
+                  <StatCard icon={<FaBox />} color="#3b82f6" label="Product Views" value={fmt(funnel.uniqueSessions?.product_viewed)} sub={`${fmt(funnel.totals?.product_viewed)} events`} />
+                  <StatCard icon={<FaShoppingCart />} color="#f59e0b" label="Checkouts Started" value={fmt(funnel.uniqueSessions?.checkout_started)} sub={`${fmt(funnel.uniqueSessions?.details_completed)} details`} />
+                  <StatCard icon={<FaCreditCard />} color="#8b5cf6" label="STK Prompts" value={fmt(funnel.uniqueSessions?.payment_requested)} sub={`${fmt(funnel.uniqueSessions?.payment_failed)} failed`} />
+                  <StatCard icon={<FaCheckCircle />} color="#10b981" label="Paid Conversions" value={fmt(funnel.uniqueSessions?.payment_succeeded)} sub={fmtPct(funnel.steps?.find(s => s.event === 'payment_succeeded')?.overallConversionPct || 0)} />
                 </div>
 
-                <ChartCard
-                  wide
-                  title="Checkout Conversion Funnel"
-                  subtitle="Step-to-step buyer progression and drop-off analysis"
-                  action={
-                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                      <input
-                        type="date"
-                        value={funnelRange.from}
-                        onChange={(e) => setFunnelRange(prev => ({ ...prev, from: e.target.value }))}
-                        style={{ background: '#1e1b18', color: '#f5f0e8', border: '1px solid #3a3530', borderRadius: '6px', padding: '5px 8px', fontSize: '12px' }}
-                        aria-label="From date"
-                      />
-                      <span style={{ color: '#9ca3af', fontSize: '12px' }}>to</span>
-                      <input
-                        type="date"
-                        value={funnelRange.to}
-                        onChange={(e) => setFunnelRange(prev => ({ ...prev, to: e.target.value }))}
-                        style={{ background: '#1e1b18', color: '#f5f0e8', border: '1px solid #3a3530', borderRadius: '6px', padding: '5px 8px', fontSize: '12px' }}
-                        aria-label="To date"
-                      />
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const params = {};
-                            if (funnelRange.from) params.from = funnelRange.from;
-                            if (funnelRange.to) params.to = funnelRange.to;
-                            const r = await getFunnelReport(params);
-                            if (r?.data?.success) setFunnel(r.data.data);
-                          } catch (err) {
-                            console.error('Funnel filter error:', err);
-                          }
-                        }}
-                        style={{ background: '#D4AF37', color: '#141210', border: 'none', borderRadius: '6px', padding: '6px 12px', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
-                      >
-                        Apply
-                      </button>
-                    </div>
-                  }
-                >
+                <Panel title="Checkout Conversion Funnel" subtitle="Step-to-step progression and drop-off">
                   {funnel.steps?.length > 0 ? (
                     <div className="an-table-wrap">
                       <table className="an-table">
                         <thead>
                           <tr>
                             <th>Step</th>
-                            <th>Total Events</th>
-                            <th>Unique Sessions</th>
-                            <th>Step Conversion</th>
-                            <th>Step Drop-off</th>
-                            <th>Overall Conversion</th>
+                            <th>Events</th>
+                            <th>Sessions</th>
+                            <th>Step Conv.</th>
+                            <th>Drop-off</th>
+                            <th>Overall</th>
                           </tr>
                         </thead>
                         <tbody>
                           {funnel.steps.map((s) => (
                             <tr key={s.event}>
-                              <td><code style={{ color: '#D4AF37', fontWeight: 700 }}>{s.event}</code></td>
+                              <td><code className="an-code">{s.event}</code></td>
                               <td>{fmt(s.totalEvents)}</td>
                               <td><strong>{fmt(s.uniqueSessions)}</strong></td>
-                              <td style={{ color: '#10b981', fontWeight: 700 }}>{fmtPct(s.stepConversionPct)}</td>
-                              <td style={{ color: s.dropOffPct > 50 ? '#ef4444' : '#f59e0b' }}>{fmtPct(s.dropOffPct)}</td>
+                              <td className="an-pos">{fmtPct(s.stepConversionPct)}</td>
+                              <td className={s.dropOffPct > 50 ? 'an-neg' : 'an-warn'}>{fmtPct(s.dropOffPct)}</td>
                               <td>{fmtPct(s.overallConversionPct)}</td>
                             </tr>
                           ))}
-                          {funnel.totals?.payment_failed !== undefined && (
-                            <tr>
-                              <td><code style={{ color: '#ef4444', fontWeight: 700 }}>payment_failed</code></td>
-                              <td>{fmt(funnel.totals.payment_failed)}</td>
-                              <td><strong>{fmt(funnel.uniqueSessions?.payment_failed || 0)}</strong></td>
-                              <td className="an-muted" colSpan={3}>Payment failure events</td>
-                            </tr>
-                          )}
                         </tbody>
                       </table>
                     </div>
                   ) : (
-                    <Empty icon="🧭" msg="No funnel events recorded for this period" />
+                    <Empty msg="No funnel events recorded for this period." />
                   )}
-                </ChartCard>
+                </Panel>
 
-                <ChartCard wide title="Daily Funnel Counts" subtitle="Event counts per day">
+                <Panel title="Daily Funnel Counts" subtitle="Event volume per day">
                   {funnel.daily?.length > 0 ? (
                     <div className="an-table-wrap">
                       <table className="an-table">
                         <thead>
                           <tr>
                             <th>Date</th>
-                            <th>product_viewed</th>
-                            <th>cart_viewed</th>
-                            <th>checkout_started</th>
-                            <th>details_completed</th>
-                            <th>payment_requested</th>
-                            <th>payment_succeeded</th>
-                            <th>payment_failed</th>
+                            <th>Views</th>
+                            <th>Cart</th>
+                            <th>Checkout</th>
+                            <th>Details</th>
+                            <th>STK</th>
+                            <th>Paid</th>
+                            <th>Failed</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1075,58 +1356,49 @@ const Analytics = () => {
                               <td>{fmt(d.checkout_started)}</td>
                               <td>{fmt(d.details_completed)}</td>
                               <td>{fmt(d.payment_requested)}</td>
-                              <td style={{ color: '#10b981', fontWeight: 700 }}>{fmt(d.payment_succeeded)}</td>
-                              <td style={{ color: '#ef4444' }}>{fmt(d.payment_failed)}</td>
+                              <td className="an-pos">{fmt(d.payment_succeeded)}</td>
+                              <td className="an-neg">{fmt(d.payment_failed)}</td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
                     </div>
                   ) : (
-                    <Empty icon="📅" msg="No daily funnel activity yet" />
+                    <Empty msg="No daily funnel activity yet." />
                   )}
-                </ChartCard>
+                </Panel>
               </>
-            )}
-          </motion.div>
-        )}
+            )
+          )}
 
-        {/* ══ ABANDONED ══ */}
-        {activeTab === 'abandoned' && (
-          <motion.div
-            key="ab"
-            className="an-section"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-          >
-            {abandoned === null ? <TabLoader /> : (
+          {advancedSubTab === 'abandoned' && (
+            abandoned === null ? <TabLoader /> : (
               <>
                 <div className="an-kpi-grid">
-                  <StatCard delay={0} icon={<FaShoppingCart />} color="#ef4444" label="Abandoned Carts" value={fmt(abandoned.abandonedCount)} />
-                  <StatCard delay={0.06} icon={<FaMoneyBillWave />} color="#f59e0b" label="Lost Revenue" value={fmtKes(abandoned.abandonedRevenue)} />
-                  <StatCard delay={0.12} icon={<FaTimesCircle />} color="#8b5cf6" label="Abandonment Rate" value={fmtPct(abandoned.cartAbandonmentRate)} />
-                  <StatCard delay={0.18} icon={<FaCheckCircle />} color="#10b981" label="Checkout Completion" value={fmtPct(abandoned.checkoutCompletionRate)} />
+                  <StatCard icon={<FaShoppingCart />} color="#ef4444" label="Abandoned Carts" value={fmt(abandoned.abandonedCount)} />
+                  <StatCard icon={<FaMoneyBillWave />} color="#f59e0b" label="Lost Revenue" value={fmtKes(abandoned.abandonedRevenue)} />
+                  <StatCard icon={<FaTimesCircle />} color="#8b5cf6" label="Abandonment Rate" value={fmtPct(abandoned.cartAbandonmentRate)} />
+                  <StatCard icon={<FaCheckCircle />} color="#10b981" label="Completion Rate" value={fmtPct(abandoned.checkoutCompletionRate)} />
                 </div>
 
-                <ChartCard wide title="Daily Abandoned Carts" subtitle="Volume over time">
+                <Panel title="Daily Abandoned Carts" subtitle="Unpaid open orders & drafts">
                   {abandoned.dailyAbandoned?.length > 0 ? (
-                    <ChartBox height={280}>
-                      <BarChart data={abandoned.dailyAbandoned} margin={{ top: 10, right: 15, left: -15, bottom: 0 }}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#2d2926" vertical={false} />
-                        <XAxis dataKey="date" tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
-                        <YAxis tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
+                    <ChartBox height={260}>
+                      <BarChart data={abandoned.dailyAbandoned} margin={{ top: 10, right: 12, left: -15, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="var(--border-light)" vertical={false} />
+                        <XAxis dataKey="date" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
+                        <YAxis tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
                         <Tooltip {...TTP} formatter={v => [v, 'Abandoned']} />
                         <Bar dataKey="count" fill="#ef4444" radius={[5, 5, 0, 0]} />
                       </BarChart>
                     </ChartBox>
                   ) : (
-                    <Empty icon="🛒" msg="No abandoned cart data" />
+                    <Empty msg="No abandoned cart data in this period." />
                   )}
-                </ChartCard>
+                </Panel>
 
-                {abandoned.recentAbandoned?.length > 0 && (
-                  <ChartCard wide title="Recent Abandoned Orders">
+                <Panel title="Recent Abandoned Orders & Drafts">
+                  {abandoned.recentAbandoned?.length > 0 ? (
                     <div className="an-table-wrap">
                       <table className="an-table">
                         <thead>
@@ -1134,101 +1406,29 @@ const Analytics = () => {
                         </thead>
                         <tbody>
                           {abandoned.recentAbandoned.map((o, i) => (
-                            <tr key={i}>
-                              <td><code style={{ color: '#D4AF37' }}>#{o.orderNumber}</code></td>
+                            <tr key={i} className="an-row-link" onClick={() => navigate('/admin/orders')}>
+                              <td><code className="an-code">#{o.orderNumber}</code></td>
                               <td>
                                 <strong>{o.customerName}</strong>
                                 <div className="an-muted">{o.email}</div>
                               </td>
-                              <td>{o.items} items</td>
-                              <td><strong style={{ color: '#f59e0b' }}>{fmtKes(o.total)}</strong></td>
+                              <td>{fmt(o.items)}</td>
+                              <td className="an-warn"><strong>{fmtKes(o.total)}</strong></td>
                               <td className="an-muted">{o.createdAt ? new Date(o.createdAt).toLocaleDateString() : '—'}</td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
                     </div>
-                  </ChartCard>
-                )}
+                  ) : (
+                    <Empty msg="No abandoned orders found." />
+                  )}
+                </Panel>
               </>
-            )}
-          </motion.div>
-        )}
-
-        {/* ══ COUPONS ══ */}
-        {activeTab === 'coupons' && (
-          <motion.div
-            key="co"
-            className="an-section"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-          >
-            {coupons === null ? <TabLoader /> : (
-              <>
-                <div className="an-kpi-grid">
-                  <StatCard delay={0} icon={<FaTag />} color="#D4AF37" label="Coupons Used" value={fmt(coupons.summary?.totalCouponsUsed)} />
-                  <StatCard delay={0.06} icon={<FaTag />} color="#3b82f6" label="Unique Codes" value={fmt(coupons.summary?.uniqueCodes)} />
-                  <StatCard delay={0.12} icon={<FaMoneyBillWave />} color="#ef4444" label="Discount Given" value={fmtKes(coupons.summary?.totalDiscountGiven)} />
-                  <StatCard delay={0.18} icon={<FaCheckCircle />} color="#10b981" label="Coupon Revenue" value={fmtKes(coupons.summary?.totalCouponRevenue)} />
-                </div>
-
-                {coupons.coupons?.length > 0 ? (
-                  <>
-                    <ChartCard wide title="Coupon Performance" subtitle="Code usage &amp; revenue impact">
-                      <div className="an-table-wrap">
-                        <table className="an-table">
-                          <thead>
-                            <tr><th>Code</th><th>Uses</th><th>Discount Given</th><th>Revenue</th></tr>
-                          </thead>
-                          <tbody>
-                            {coupons.coupons.map((c, i) => (
-                              <tr key={i}>
-                                <td><code style={{ color: '#D4AF37', fontWeight: 700 }}>{c.code}</code></td>
-                                <td>{c.uses}×</td>
-                                <td style={{ color: '#ef4444' }}>- {fmtKes(c.totalDiscount)}</td>
-                                <td><strong>{fmtKes(c.totalRevenue)}</strong></td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </ChartCard>
-
-                    <ChartCard wide title="Top Coupons by Usage">
-                      <ChartBox height={280}>
-                        <BarChart data={coupons.coupons.slice(0, 10)} margin={{ top: 10, right: 20, left: 5, bottom: 20 }}>
-                          <CartesianGrid strokeDasharray="3 3" stroke="#2d2926" vertical={false} />
-                          <XAxis dataKey="code" tick={{ fill: '#9ca3af', fontSize: 10 }} axisLine={false} tickLine={false} angle={-20} textAnchor="end" />
-                          <YAxis tick={{ fill: '#9ca3af', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
-                          <Tooltip {...TTP} formatter={v => [v, 'Uses']} />
-                          <Bar dataKey="uses" fill="#D4AF37" radius={[5, 5, 0, 0]} />
-                        </BarChart>
-                      </ChartBox>
-                    </ChartCard>
-                  </>
-                ) : (
-                  <Empty icon="🏷️" msg="No coupons have been used yet" />
-                )}
-              </>
-            )}
-          </motion.div>
-        )}
-
-        {/* ══ STATEMENTS ══ */}
-        {activeTab === 'statements' && (
-          <motion.div
-            key="st"
-            className="an-section"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-          >
-            <ReportsManagement />
-          </motion.div>
-        )}
-
-      </AnimatePresence>
+            )
+          )}
+        </div>
+      )}
     </div>
   );
 };

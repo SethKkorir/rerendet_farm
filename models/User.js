@@ -128,6 +128,8 @@ const userSchema = new mongoose.Schema({
     default: []
   },
   twoFactorEnabled: { type: Boolean, default: false },
+  marketingOptOut: { type: Boolean, default: false },
+  marketingOptOutAt: { type: Date, default: null },
   twoFactorSecret: { type: String, select: false },
   twoFactorBackupCodes: { type: [String], select: false },
   twoFactorCode: { type: String, select: false },

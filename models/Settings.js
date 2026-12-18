@@ -258,7 +258,7 @@ const settingsSchema = new mongoose.Schema({
   features: {
     coffeeAcademy: { type: Boolean, default: true },
     seasonalEffects: {
-      enabled: { type: Boolean, default: false },
+      enabled: { type: Boolean, default: true },
       theme: { type: String, default: 'auto' }, // 'auto' | 'christmas' | 'newyear' | 'fireworks' | 'confetti'
       promoBanner: { type: Boolean, default: true },
       bannerText: { type: String, default: '' },
@@ -282,9 +282,23 @@ const settingsSchema = new mongoose.Schema({
   ],
 
   // Maintenance Settings (Enterprise Super Gate)
+  // Controls which Settings tabs business admins (non-super-admin) can see.
+  // Platform tabs (maintenance, payment gateways, email/SMTP, system security) are always super-admin only.
+  adminVisibility: {
+    store: { type: Boolean, default: true },
+    hero: { type: Boolean, default: true },
+    hours: { type: Boolean, default: true },
+    notifications: { type: Boolean, default: true },
+    seo: { type: Boolean, default: true },
+    policies: { type: Boolean, default: true },
+    about: { type: Boolean, default: true },
+    brewguides: { type: Boolean, default: true }
+  },
+
   maintenance: {
     enabled: { type: Boolean, default: false },
     message: { type: String, default: 'We are currently performing maintenance. Please check back soon.' },
+    expectedBackAt: { type: Date, default: null },
     magicLinkToken: { type: String, default: null },
     magicLinkRaw: { type: String, default: null },
     magicLinkExpires: { type: Date, default: null },

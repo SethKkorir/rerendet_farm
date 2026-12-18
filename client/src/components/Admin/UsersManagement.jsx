@@ -30,7 +30,7 @@ const formatDate = (dateStr) => {
 // ─── Avatar Component ──────────────────────────────────────────
 const UserAvatar = ({ user, size = 'md' }) => {
   const initials = getInitials(user.firstName, user.lastName);
-  const role = user.userType || user.role || 'customer';
+  const role = user.role || user.userType || 'customer';
   const colors = {
     'super-admin': 'linear-gradient(135deg, #D4AF37, #b38f2a)',
     'admin': 'linear-gradient(135deg, #3b82f6, #2563eb)',
@@ -112,7 +112,7 @@ const UsersManagement = () => {
         // Compute stats
         setStats({
           total: response.data.pagination?.total || userList.length,
-          admins: userList.filter(u => u.userType === 'admin' || u.userType === 'super-admin').length,
+          admins: userList.filter(u => ['admin', 'super-admin', 'super_admin'].includes(u.role) || u.userType === 'admin').length,
           verified: userList.filter(u => u.isVerified).length,
           recent: userList.filter(u => {
             const d = new Date(u.createdAt);
@@ -189,15 +189,16 @@ const UsersManagement = () => {
   };
   
   const handleSecurityReset = async (userId, type) => {
-    // Confirm before proceeding
     const typeLabel = type === 'mfa' ? 'Two-Factor Authentication' : 'Recovery Phone Number';
-    if (!window.confirm(`Are you sure you want to reset the ${typeLabel} for this user?`)) return;
+    if (!window.confirm(`Are you sure you want to reset the ${typeLabel} for this user? They will be notified by email.`)) return;
+
+    const password = window.prompt('Re-enter your admin password to confirm this security reset:');
+    if (!password) return;
 
     try {
-      const res = await resetUserSecurity(userId, type);
+      const res = await resetUserSecurity(userId, type, password);
       if (res.success) {
         fetchUsers(); // Refresh the list
-        // Update the drawer if it's the same user
         if (selectedUser?._id === userId) {
           setSelectedUser(prev => ({ 
             ...prev, 
@@ -407,7 +408,7 @@ const UsersManagement = () => {
                       {user.phone && <span><FaPhone /> {user.phone}</span>}
                     </div>
                   </td>
-                  <td><RoleBadge role={user.userType || user.role || 'customer'} /></td>
+                  <td><RoleBadge role={user.role || user.userType || 'customer'} /></td>
                   <td>
                     <span className="um-date">{formatDate(user.createdAt)}</span>
                   </td>
@@ -528,7 +529,7 @@ const UsersManagement = () => {
 
 // ─── User Profile Drawer ────────────────────────────────────────
 const UserProfileDrawer = ({ user, onClose, onRoleChange, onDelete, onUnlock, onSecurityReset, onTogglePasswordUnlock, onTriggerReset, isLocked }) => {
-  const [role, setRole] = useState(user.userType || user.role || 'customer');
+  const [role, setRole] = useState(user.role || user.userType || 'customer');
   const [unlocking, setUnlocking] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -620,12 +621,12 @@ const UserProfileDrawer = ({ user, onClose, onRoleChange, onDelete, onUnlock, on
 
         {/* Profile Hero */}
         <div className="um-profile-hero">
-          <div className={`um-avatar-large role-${user.userType || 'customer'}`}>
+          <div className={`um-avatar-large role-${user.role || user.userType || 'customer'}`}>
             {initials}
           </div>
           <div className="um-profile-hero-info">
             <h2>{user.firstName} {user.lastName}</h2>
-            <RoleBadge role={user.userType || user.role || 'customer'} />
+            <RoleBadge role={user.role || user.userType || 'customer'} />
             <span className={`um-verified-badge large ${user.isVerified ? 'yes' : 'no'}`}>
               {user.isVerified ? '✓ Verified Account' : '⌛ Unverified Account'}
             </span>
@@ -710,7 +711,7 @@ const UserProfileDrawer = ({ user, onClose, onRoleChange, onDelete, onUnlock, on
               })}
             </div>
 
-            {role !== (user.userType || user.role || 'customer') && (
+            {role !== (user.role || user.userType || 'customer') && (
               <motion.button
                 className="um-save-role-btn"
                 initial={{ opacity: 0, y: 8 }}

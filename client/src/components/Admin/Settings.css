@@ -2563,4 +2563,172 @@ select.st-input {
   }
 }
 
+/* ─── Two-Step Verification Modal ─────────────────────────────────── */
+.st-2fa-modal {
+  max-width: 500px;
+}
+
+.st-2fa-error {
+  padding: 0.7rem 0.9rem;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #ef4444;
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+
+.st-2fa-methods {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.st-2fa-method-card {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  width: 100%;
+  padding: 0.95rem 1rem;
+  border-radius: 12px;
+  border: 1px solid var(--border-main);
+  background: var(--bg-surface);
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.2s, background 0.2s, transform 0.15s;
+}
+
+.st-2fa-method-card:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  background: var(--bg-deep);
+}
+
+.st-2fa-method-card:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.st-2fa-method-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: rgba(212, 175, 55, 0.12);
+  color: var(--color-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.05rem;
+  flex-shrink: 0;
+}
+
+.st-2fa-method-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.st-2fa-method-info strong {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.st-2fa-method-info span {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.st-2fa-method-arrow {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  flex-shrink: 0;
+}
+
+.st-2fa-qr-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 0.85rem;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--border-main);
+  width: fit-content;
+  margin: 0 auto;
+}
+
+.st-2fa-qr-img {
+  width: 184px;
+  height: 184px;
+  display: block;
+}
+
+.st-2fa-secret-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: 10px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border-main);
+}
+
+.st-2fa-secret-label {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.st-2fa-secret-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.st-2fa-secret-row code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.84rem;
+  color: var(--text-main);
+  word-break: break-all;
+  letter-spacing: 0.06em;
+}
+
+.st-2fa-code-input {
+  text-align: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 1.35rem !important;
+  font-weight: 700;
+  letter-spacing: 0.45em;
+  padding-left: 1.25rem !important;
+}
+
+.st-2fa-backup-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.st-2fa-backup-item {
+  padding: 0.55rem 0.75rem;
+  border-radius: 8px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border-main);
+  color: var(--text-main);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88rem;
+  font-weight: 600;
+  text-align: center;
+  letter-spacing: 0.08em;
+}
+
+.st-2fa-backup-actions {
+  display: flex;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+
 

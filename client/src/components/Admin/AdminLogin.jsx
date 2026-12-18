@@ -12,6 +12,9 @@ const AdminLogin = () => {
   const [error, setError] = useState('');
   const [step, setStep] = useState('login');
   const [code, setCode] = useState('');
+  const [mfaType, setMfaType] = useState('email');
+  const [tempToken, setTempToken] = useState('');
+  const [useBackupCode, setUseBackupCode] = useState(false);
   const [submittedEmail, setSubmittedEmail] = useState('');
   const [resendTimer, setResendTimer] = useState(0);
   const [showPassword, setShowPassword] = useState(false);
@@ -267,17 +270,33 @@ const AdminLogin = () => {
           });
 
           if (response.requires2FA) {
-            setSubmittedEmail(emailVal);
+            const type = response.mfaType || (response.tempToken ? 'totp' : 'email');
+            setMfaType(type);
+            setTempToken(response.tempToken || '');
+            setUseBackupCode(false);
+            setCode('');
+            setSubmittedEmail(response.email || emailVal);
             setStep('2fa');
-            setResendTimer(60);
             setShowPassword(false);
-            showNotification('Verification code sent to your email', 'info');
+            if (type === 'totp') {
+              setResendTimer(0);
+              showNotification('Enter the 6-digit code from your authenticator app', 'info');
+            } else {
+              setResendTimer(60);
+              showNotification('Verification code sent to your email', 'info');
+            }
           } else {
             navigate('/admin');
           }
         } else {
           const targetEmail = submittedEmail || emailVal;
-          await verifyAdmin2FA(targetEmail, code);
+          await verifyAdmin2FA({
+            email: targetEmail,
+            code,
+            mfaType,
+            tempToken,
+            useBackupCode
+          });
           navigate('/admin');
         }
       } catch (err) {
@@ -331,6 +350,9 @@ const AdminLogin = () => {
   const handleGoBack = () => {
     setStep('login');
     setCode('');
+    setMfaType('email');
+    setTempToken('');
+    setUseBackupCode(false);
     setError('');
     setShowPassword(false);
     fetchChallenge();
@@ -371,7 +393,11 @@ const AdminLogin = () => {
           <p className="adl-subtitle">
             {step === 'login'
               ? 'Restricted to authorised administrators only'
-              : 'Enter verification code for account'}
+              : mfaType === 'totp'
+                ? (useBackupCode
+                  ? 'Enter one of your single-use backup recovery codes'
+                  : 'Enter the 6-digit code from your authenticator app')
+                : 'Enter the 6-digit verification code sent to your email'}
           </p>
         </div>
 
@@ -476,13 +502,26 @@ const AdminLogin = () => {
                   className="adl-fields"
                 >
                   <div className="adl-field">
-                    <label className="adl-label" htmlFor="adl-code">6-Digit Security Code</label>
+                    <label className="adl-label" htmlFor="adl-code">
+                      {mfaType === 'totp' && useBackupCode
+                        ? 'Backup Recovery Code'
+                        : mfaType === 'totp'
+                          ? 'Authenticator 6-Digit Code'
+                          : '6-Digit Security Code'}
+                    </label>
                     <input
                       id="adl-code"
                       type="text"
+                      inputMode={mfaType === 'totp' && useBackupCode ? 'text' : 'numeric'}
                       value={code}
-                      onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="000000"
+                      onChange={(e) => {
+                        if (mfaType === 'totp' && useBackupCode) {
+                          setCode(e.target.value.replace(/[^a-zA-Z0-9-]/g, '').toUpperCase().slice(0, 12));
+                        } else {
+                          setCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                        }
+                      }}
+                      placeholder={mfaType === 'totp' && useBackupCode ? 'A1B2C3D4' : '000000'}
                       required
                       disabled={loading}
                       className="adl-input adl-input--otp"
@@ -491,7 +530,28 @@ const AdminLogin = () => {
                     />
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'center', marginTop: '0.25rem' }}>
-                    {resendTimer > 0 ? (
+                    {mfaType === 'totp' ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUseBackupCode(prev => !prev);
+                          setCode('');
+                          setError('');
+                        }}
+                        disabled={loading}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          color: '#d8964e',
+                          fontSize: '0.82rem',
+                          fontWeight: '600',
+                          cursor: 'pointer',
+                          textDecoration: 'underline'
+                        }}
+                      >
+                        {useBackupCode ? 'Use 6-digit authenticator code' : 'Use a backup recovery code'}
+                      </button>
+                    ) : resendTimer > 0 ? (
                       <span style={{ fontSize: '0.8rem', color: '#9ca3af' }}>
                         Resend code in {resendTimer}s
                       </span>

@@ -18,6 +18,8 @@ import { broadcastOrderUpdate } from '../utils/orderEvents.js';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import sendEmail from '../utils/sendEmail.js';
+import { can, isSuperAdminRole, normalizeRole, ROLES } from '../config/permissionsConfig.js';
+import { getSecurityAlertEmail } from '../utils/emailTemplates.js';
 import { getMaintenanceEmail, getMaintenanceResolvedEmail, getOrderStatusEmail, getResetPasswordEmail, getPaymentConfirmedWithReceiptEmail, getPartialPaymentReceivedCustomerEmail, getOrderRefundedEmail } from '../utils/emailTemplates.js';
 import { sendPaymentConfirmedAdminAlert, sendPartialPaymentAdminAlert } from '../utils/adminNotificationService.js';
 import { generateReceiptPDF, generateReceiptNumber, resolveReceiptIdentifiers } from '../utils/receiptGenerator.js';
@@ -1292,15 +1294,40 @@ const getUsers = asyncHandler(async (req, res) => {
   });
 });
 
+// Helper: Account protection rule — cannot remove, demote, or lock the last admin or last super_admin
+const ensureNotLastAdminOrSuperAdmin = async (targetUser, verb = 'modify') => {
+  const targetCanonical = normalizeRole(targetUser);
+  if (targetCanonical === ROLES.SUPER_ADMIN) {
+    const activeSuperAdmins = await User.countDocuments({
+      role: { $in: ['super-admin', 'super_admin'] },
+      isActive: { $ne: false }
+    });
+    if (activeSuperAdmins <= 1) {
+      const err = new Error(`Protection rule: cannot ${verb} the last remaining Super Admin account.`);
+      err.statusCode = 400;
+      throw err;
+    }
+  } else if (targetCanonical === ROLES.ADMIN) {
+    const activeAdmins = await User.countDocuments({
+      role: { $in: ['admin', 'owner'] },
+      isActive: { $ne: false }
+    });
+    if (activeAdmins <= 1) {
+      const err = new Error(`Protection rule: cannot ${verb} the last remaining Admin account.`);
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+};
+
 // @desc    Update user role
 // @route   PUT /api/admin/users/:id/role
-// @access  Private/Admin
+// @access  Private/Super Admin
 const updateUserRole = asyncHandler(async (req, res) => {
   const { role } = req.body;
 
-  // STRICT LEAST-PRIVILEGE: Only Super Admin can change user roles
-  if (req.user.role !== 'super-admin') {
-    // Log unauthorized role escalation attempt
+  // Permission check via single config (admins.manage)
+  if (!can(req.user, 'admins.manage')) {
     await logActivity(req, 'UPDATE_ROLE', `UNAUTHORIZED ATTEMPT to promote ${req.params.id} to ${role}`, req.user._id, {
       attemptedRole: role,
       targetUserId: req.params.id,
@@ -1309,9 +1336,8 @@ const updateUserRole = asyncHandler(async (req, res) => {
       severity: 'HIGH_RISK_ACTION'
     });
 
-    console.warn(`🚨 [ROLE ESCALATION ATTEMPT] Admin ${req.user.email} attempted unauthorized role update to ${role} on user ${req.params.id}!`);
     res.status(403);
-    throw new Error('Access Denied: Only Super Admin is authorized to change user roles.');
+    throw new Error('Access Denied: Insufficient permissions to change user roles.');
   }
 
   const user = await User.findById(req.params.id);
@@ -1321,13 +1347,32 @@ const updateUserRole = asyncHandler(async (req, res) => {
     throw new Error('User not found');
   }
 
+  // Protection rule: an admin cannot change their own role
+  if (user._id.toString() === req.user._id.toString()) {
+    res.status(400);
+    throw new Error('Protection rule: you cannot change your own role.');
+  }
+
   const oldRole = user.role;
+  const oldCanonical = normalizeRole(oldRole);
+  const newCanonical = normalizeRole(role);
+
+  // Protection rule: cannot demote the last remaining admin or super_admin
+  if (oldCanonical !== newCanonical) {
+    try {
+      await ensureNotLastAdminOrSuperAdmin(user, 'demote');
+    } catch (e) {
+      res.status(e.statusCode || 400);
+      throw e;
+    }
+  }
+
   user.role = role;
 
-  // Also update userType based on role to ensure authentication logic works correctly
-  if (role === 'admin' || role === 'super-admin') {
+  // Keep userType aligned with role
+  if (newCanonical === ROLES.ADMIN || newCanonical === ROLES.SUPER_ADMIN) {
     user.userType = 'admin';
-  } else if (role === 'customer') {
+  } else if (newCanonical === ROLES.CUSTOMER) {
     user.userType = 'customer';
   }
 
@@ -1351,11 +1396,11 @@ const updateUserRole = asyncHandler(async (req, res) => {
     }).catch(e => console.error('Alert error:', e));
   }
 
-  // Log successful role change (this triggers HIGH_RISK_ACTIONS alerting because action is 'UPDATE_ROLE')
   await logActivity(req, 'UPDATE_ROLE', `Role updated for ${user.email} from ${oldRole} to ${role}`, user._id, {
     oldRole,
     newRole: role,
-    actor: req.user.email
+    actor: req.user.email,
+    targetType: 'user'
   });
 
   res.json({
@@ -1382,10 +1427,28 @@ const deleteUser = asyncHandler(async (req, res) => {
     throw new Error('You cannot delete your own admin account');
   }
 
+  // Only super_admin (admins.remove) can remove admin or super_admin accounts
+  const targetCanonical = normalizeRole(user);
+  if ((targetCanonical === ROLES.ADMIN || targetCanonical === ROLES.SUPER_ADMIN) && !can(req.user, 'admins.remove')) {
+    res.status(403);
+    throw new Error('Access Denied: Only Super Admin can remove admin accounts.');
+  }
+
+  // Protection rule: cannot remove the last remaining admin or super_admin
+  try {
+    await ensureNotLastAdminOrSuperAdmin(user, 'remove');
+  } catch (e) {
+    res.status(e.statusCode || 400);
+    throw e;
+  }
+
   await user.deleteOne();
 
-  // Log the activity
-  logActivity(req, 'DELETE_USER', user.email, user._id);
+  await logActivity(req, 'DELETE_USER', user.email, user._id, {
+    targetRole: user.role,
+    targetType: 'user',
+    actor: req.user.email
+  });
 
   res.json({
     success: true,
@@ -1741,77 +1804,203 @@ const updateSettings = asyncHandler(async (req, res) => {
 // @desc    Get sales analytics
 // @route   GET /api/admin/analytics/sales
 // @access  Private/Admin
-const getSalesAnalytics = asyncHandler(async (req, res) => {
-  const timeframe = req.query.period || req.query.timeframe || '30d';
+// Shared helper to resolve timeframe + custom from/to into { startDate, endDate, prevStart, prevEnd, dateFilter, prevDateFilter }
+const resolveReportDateRange = (query = {}, defaultPeriod = 'all') => {
+  const period = query.period || query.timeframe || defaultPeriod;
   const now = new Date();
-  let startDate;
+  let startDate = null;
+  let endDate = now;
 
-  switch (timeframe) {
-    case '7d': startDate = moment().subtract(7, 'days').toDate(); break;
-    case '90d': startDate = moment().subtract(90, 'days').toDate(); break;
-    case '1y': startDate = moment().subtract(1, 'year').toDate(); break;
-    case 'all': startDate = new Date('2020-01-01'); break;
-    case '30d':
-    default: startDate = moment().subtract(30, 'days').toDate();
+  if (query.from || query.to) {
+    if (query.from) {
+      const parsedFrom = new Date(String(query.from));
+      if (!Number.isNaN(parsedFrom.getTime())) {
+        parsedFrom.setHours(0, 0, 0, 0);
+        startDate = parsedFrom;
+      }
+    }
+    if (query.to) {
+      const parsedTo = new Date(String(query.to));
+      if (!Number.isNaN(parsedTo.getTime())) {
+        parsedTo.setHours(23, 59, 59, 999);
+        endDate = parsedTo;
+      }
+    }
+  } else if (period && period !== 'all') {
+    switch (period) {
+      case '7d': startDate = moment().subtract(7, 'days').startOf('day').toDate(); break;
+      case '30d': startDate = moment().subtract(30, 'days').startOf('day').toDate(); break;
+      case '90d': startDate = moment().subtract(90, 'days').startOf('day').toDate(); break;
+      case '1y': startDate = moment().subtract(1, 'year').startOf('day').toDate(); break;
+      default: startDate = null;
+    }
   }
-  startDate.setHours(0, 0, 0, 0);
 
-  const periodMs = now - startDate;
-  const prevStart = new Date(startDate.getTime() - periodMs);
+  let prevStart = null;
+  let prevEnd = null;
+  if (startDate) {
+    const spanMs = Math.max(24 * 60 * 60 * 1000, endDate.getTime() - startDate.getTime());
+    prevEnd = new Date(startDate.getTime());
+    prevStart = new Date(startDate.getTime() - spanMs);
+  }
 
-  // 1. Parallel Aggregations
+  const dateFilter = startDate
+    ? { createdAt: { $gte: startDate, $lte: endDate } }
+    : (query.to ? { createdAt: { $lte: endDate } } : {});
+
+  const prevDateFilter = prevStart && prevEnd
+    ? { createdAt: { $gte: prevStart, $lt: prevEnd } }
+    : null;
+
+  return { startDate, endDate, prevStart, prevEnd, dateFilter, prevDateFilter };
+};
+
+const calcPctTrend = (cur, prev) => {
+  const c = Number(cur || 0);
+  const p = Number(prev || 0);
+  if (p <= 0) return c > 0 ? 100 : 0;
+  return Number((((c - p) / p) * 100).toFixed(1));
+};
+
+const resolveOrderCustomerName = (o) => {
+  if (o.contact?.name) return o.contact.name;
+  const shipFull = `${o.shippingAddress?.firstName || ''} ${o.shippingAddress?.lastName || ''}`.trim();
+  if (shipFull) return shipFull;
+  if (o.shippingAddress?.name) return o.shippingAddress.name;
+  const userFull = `${o.user?.firstName || ''} ${o.user?.lastName || ''}`.trim();
+  if (userFull) return userFull;
+  return 'Guest Customer';
+};
+
+const getSalesAnalytics = asyncHandler(async (req, res) => {
+  const { startDate, endDate, prevStart, prevEnd, dateFilter, prevDateFilter } =
+    resolveReportDateRange(req.query, '30d');
+
+  const todayStart = moment().startOf('day').toDate();
+  const yesterdayStart = moment().subtract(1, 'day').startOf('day').toDate();
+  const CheckoutDraft = (await import('../models/CheckoutDraft.js').catch(() => null))?.default;
+
+  const customerKeyExpr = {
+    $ifNull: [
+      '$user',
+      { $ifNull: ['$contact.phone', { $ifNull: ['$shippingAddress.phone', '$_id'] }] }
+    ]
+  };
+
+  const paidMatch = { ...dateFilter, paymentStatus: 'paid' };
+  const prevPaidMatch = prevDateFilter ? { ...prevDateFilter, paymentStatus: 'paid' } : null;
+
+  // 1. Parallel Aggregations (single request powers Dashboard + Sales)
   const [
     mainStats,
+    unitsSoldStats,
     dailySales,
     categoryData,
-    topProducts,
-    customerSales,
+    topProductsRaw,
+    allBuyerStats,
     fulfillmentData,
     prevStats,
+    prevUnitsSoldStats,
+    prevBuyerCount,
+    totalOrdersInPeriod,
     newCustCount,
-    prevNewCustCount
+    prevNewCustCount,
+    latestPaidOrder,
+    // Today vs Yesterday strip
+    todayPaidStats,
+    yesterdayPaidStats,
+    todayPendingCount,
+    yesterdayPendingCount,
+    // Needs Attention counts
+    awaitingShipmentCount,
+    failedPaymentsCount,
+    allProductsStock,
+    openPendingOrders,
+    checkoutDraftsCount
   ] = await Promise.all([
-    // Core Stats
+    // Core Paid Stats
     Order.aggregate([
-      { $match: { createdAt: { $gte: startDate }, paymentStatus: 'paid' } },
-      { $group: { _id: null, totalRevenue: { $sum: '$total' }, totalOrders: { $sum: 1 }, productsSold: { $sum: { $size: '$items' } } } }
+      { $match: paidMatch },
+      { $group: { _id: null, totalRevenue: { $sum: '$total' }, totalOrders: { $sum: 1 } } }
     ]),
-    // Daily Timeline
+    // True Total Units Sold
     Order.aggregate([
-      { $match: { createdAt: { $gte: startDate } } },
-      { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } }, total: { $sum: { $cond: [{ $eq: ['$paymentStatus', 'paid'] }, '$total', 0] } }, orders: { $sum: 1 } } },
+      { $match: paidMatch },
+      { $unwind: '$items' },
+      { $group: { _id: null, unitsSold: { $sum: { $ifNull: ['$items.quantity', 1] } } } }
+    ]),
+    // Daily Timeline (paid revenue + paid orders)
+    Order.aggregate([
+      { $match: paidMatch },
+      {
+        $group: {
+          _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
+          total: { $sum: '$total' },
+          orders: { $sum: 1 }
+        }
+      },
       { $sort: { _id: 1 } }
     ]),
-    // Category Dist
+    // Category Distribution (resolves Product.categoryId -> Category.name)
     Order.aggregate([
-      { $match: { createdAt: { $gte: startDate } } },
+      { $match: paidMatch },
       { $unwind: '$items' },
       { $lookup: { from: 'products', localField: 'items.product', foreignField: '_id', as: 'prod' } },
-      { $unwind: '$prod' },
-      { $group: { _id: '$prod.category', count: { $sum: '$items.quantity' } } }
-    ]),
-    // Top Products
-    Order.aggregate([
-      { $match: { createdAt: { $gte: startDate } } },
-      { $unwind: '$items' },
-      { $group: { _id: '$items.name', sales: { $sum: '$items.quantity' }, revenue: { $sum: '$items.itemTotal' } } },
-      { $sort: { sales: -1 } },
-      { $limit: 8 },
-      { $project: { name: '$_id', sales: 1, revenue: 1, _id: 0 } }
-    ]),
-    // Top Customers (Registered & Guest buyers)
-    Order.aggregate([
-      { $match: { createdAt: { $gte: startDate }, paymentStatus: 'paid' } },
-      { $lookup: { from: 'users', localField: 'user', foreignField: '_id', as: 'u' } },
-      { $unwind: { path: '$u', preserveNullAndEmptyArrays: true } },
+      { $unwind: { path: '$prod', preserveNullAndEmptyArrays: true } },
+      { $lookup: { from: 'categories', localField: 'prod.categoryId', foreignField: '_id', as: 'cat' } },
+      { $unwind: { path: '$cat', preserveNullAndEmptyArrays: true } },
       {
         $group: {
           _id: {
             $ifNull: [
-              '$user',
-              { $ifNull: ['$contact.phone', { $ifNull: ['$shippingAddress.phone', '$_id'] }] }
+              '$cat.name',
+              { $ifNull: ['$prod.category', 'Uncategorized'] }
             ]
           },
+          count: { $sum: { $ifNull: ['$items.quantity', 1] } },
+          revenue: {
+            $sum: {
+              $ifNull: [
+                '$items.itemTotal',
+                { $multiply: [{ $ifNull: ['$items.price', 0] }, { $ifNull: ['$items.quantity', 1] }] }
+              ]
+            }
+          }
+        }
+      },
+      { $sort: { revenue: -1, count: -1 } }
+    ]),
+    // Top Products (up to 50 for "top 8 + view all" and "top 5 by revenue")
+    Order.aggregate([
+      { $match: paidMatch },
+      { $unwind: '$items' },
+      {
+        $group: {
+          _id: '$items.name',
+          productId: { $first: '$items.product' },
+          sales: { $sum: { $ifNull: ['$items.quantity', 1] } },
+          revenue: {
+            $sum: {
+              $ifNull: [
+                '$items.itemTotal',
+                { $multiply: [{ $ifNull: ['$items.price', 0] }, { $ifNull: ['$items.quantity', 1] }] }
+              ]
+            }
+          }
+        }
+      },
+      { $sort: { revenue: -1, sales: -1 } },
+      { $limit: 50 },
+      { $project: { name: '$_id', productId: 1, sales: 1, revenue: 1, _id: 0 } }
+    ]),
+    // All Unique Paying Customers in Period
+    Order.aggregate([
+      { $match: paidMatch },
+      { $lookup: { from: 'users', localField: 'user', foreignField: '_id', as: 'u' } },
+      { $unwind: { path: '$u', preserveNullAndEmptyArrays: true } },
+      {
+        $group: {
+          _id: customerKeyExpr,
           name: {
             $first: {
               $ifNull: [
@@ -1819,7 +2008,7 @@ const getSalesAnalytics = asyncHandler(async (req, res) => {
                 {
                   $cond: [
                     { $ifNull: ['$u._id', false] },
-                    { $concat: [{ $ifNull: ['$u.firstName', ''] }, ' ', { $ifNull: ['$u.lastName', ''] }] },
+                    { $trim: { input: { $concat: [{ $ifNull: ['$u.firstName', ''] }, ' ', { $ifNull: ['$u.lastName', ''] }] } } },
                     { $ifNull: ['$shippingAddress.name', 'Guest Customer'] }
                   ]
                 }
@@ -1830,51 +2019,185 @@ const getSalesAnalytics = asyncHandler(async (req, res) => {
           spent: { $sum: '$total' }
         }
       },
-      { $sort: { spent: -1 } },
-      { $limit: 8 }
+      { $sort: { spent: -1 } }
     ]),
-    // Fulfillment
+    // Fulfillment Breakdown
     Order.aggregate([
+      { $match: dateFilter },
       { $group: { _id: '$fulfillmentStatus', count: { $sum: 1 } } }
     ]),
-    // Prev Stats for trend
+    // Previous Period Stats
+    prevPaidMatch
+      ? Order.aggregate([
+          { $match: prevPaidMatch },
+          { $group: { _id: null, totalRevenue: { $sum: '$total' }, totalOrders: { $sum: 1 } } }
+        ])
+      : Promise.resolve([]),
+    prevPaidMatch
+      ? Order.aggregate([
+          { $match: prevPaidMatch },
+          { $unwind: '$items' },
+          { $group: { _id: null, unitsSold: { $sum: { $ifNull: ['$items.quantity', 1] } } } }
+        ])
+      : Promise.resolve([]),
+    prevPaidMatch
+      ? Order.aggregate([
+          { $match: prevPaidMatch },
+          { $group: { _id: customerKeyExpr } },
+          { $count: 'count' }
+        ])
+      : Promise.resolve([]),
+    Order.countDocuments(dateFilter),
+    User.countDocuments({ ...dateFilter, userType: 'customer' }),
+    prevDateFilter ? User.countDocuments({ ...prevDateFilter, userType: 'customer' }) : Promise.resolve(0),
+    Order.findOne({ paymentStatus: 'paid' }).sort({ createdAt: -1 }).select('createdAt').lean(),
+    // Today Strip
     Order.aggregate([
-      { $match: { createdAt: { $gte: prevStart, $lt: startDate }, paymentStatus: 'paid' } },
-      { $group: { _id: null, totalRevenue: { $sum: '$total' }, totalOrders: { $sum: 1 } } }
+      { $match: { createdAt: { $gte: todayStart }, paymentStatus: 'paid' } },
+      { $group: { _id: null, revenue: { $sum: '$total' }, orders: { $sum: 1 } } }
     ]),
-    // Customer Trends
-    User.countDocuments({ createdAt: { $gte: startDate }, userType: 'customer' }),
-    User.countDocuments({ createdAt: { $gte: prevStart, $lt: startDate }, userType: 'customer' })
+    Order.aggregate([
+      { $match: { createdAt: { $gte: yesterdayStart, $lt: todayStart }, paymentStatus: 'paid' } },
+      { $group: { _id: null, revenue: { $sum: '$total' }, orders: { $sum: 1 } } }
+    ]),
+    Order.countDocuments({ createdAt: { $gte: todayStart }, paymentStatus: 'pending' }),
+    Order.countDocuments({ createdAt: { $gte: yesterdayStart, $lt: todayStart }, paymentStatus: 'pending' }),
+    // Attention: Orders awaiting shipment (paid & not shipped/delivered/returned)
+    Order.countDocuments({
+      paymentStatus: 'paid',
+      orderStatus: { $ne: 'cancelled' },
+      fulfillmentStatus: { $nin: ['shipped', 'delivered', 'returned'] }
+    }),
+    // Attention: Failed or expired payments in current period
+    Order.countDocuments({
+      ...dateFilter,
+      paymentStatus: { $in: ['failed', 'expired'] }
+    }),
+    // Attention: Low & Out-of-stock products
+    Product.find({ isActive: { $ne: false } }).select('inventory stock').lean(),
+    // Attention: Open abandoned orders (pending payment & open)
+    Order.aggregate([
+      {
+        $match: {
+          $or: [{ paymentStatus: 'pending' }, { status: 'pending_payment' }],
+          orderStatus: 'open'
+        }
+      },
+      { $group: { _id: null, count: { $sum: 1 }, value: { $sum: { $ifNull: ['$total', 0] } } } }
+    ]),
+    CheckoutDraft ? CheckoutDraft.countDocuments({}) : Promise.resolve(0)
   ]);
 
-  const stats = mainStats[0] || { totalRevenue: 0, totalOrders: 0, productsSold: 0 };
+  const stats = mainStats[0] || { totalRevenue: 0, totalOrders: 0 };
+  const productsSold = unitsSoldStats[0]?.unitsSold || 0;
   const pStats = prevStats[0] || { totalRevenue: 0, totalOrders: 0 };
+  const prevProductsSold = prevUnitsSoldStats[0]?.unitsSold || 0;
+  const prevActiveCustomers = prevBuyerCount[0]?.count || 0;
 
-  const getTrend = (cur, prev) => {
-    if (prev <= 0) return cur > 0 ? 100 : 0;
-    return Number(((cur - prev) / prev * 100).toFixed(1));
+  const averageOrderValue = stats.totalOrders > 0 ? stats.totalRevenue / stats.totalOrders : 0;
+  const prevAov = pStats.totalOrders > 0 ? pStats.totalRevenue / pStats.totalOrders : 0;
+
+  // Today vs Yesterday
+  const tPaid = todayPaidStats[0] || { revenue: 0, orders: 0 };
+  const yPaid = yesterdayPaidStats[0] || { revenue: 0, orders: 0 };
+
+  // Low & out of stock count
+  const lowAndOutStock = allProductsStock.filter(p => {
+    const phys = Number(p.inventory?.physicalStock ?? p.inventory?.stock ?? p.stock ?? 0);
+    const resv = Number(p.inventory?.reservedStock ?? 0);
+    const avail = Math.max(0, phys - resv);
+    const threshold = Number(p.inventory?.lowStockThreshold ?? 10);
+    return avail <= threshold;
+  }).length;
+
+  const abandonedAgg = openPendingOrders[0] || { count: 0, value: 0 };
+
+  // Fulfillment breakdown
+  const labelMap = {
+    unfulfilled: 'Confirmed',
+    confirmed: 'Confirmed',
+    packed: 'Processing',
+    processing: 'Processing',
+    shipped: 'Shipped',
+    delivered: 'Delivered',
+    returned: 'Returned'
   };
+  const mergedFulfillment = {};
+  for (const f of fulfillmentData) {
+    const label = labelMap[String(f._id || '').toLowerCase()] || 'Confirmed';
+    mergedFulfillment[label] = (mergedFulfillment[label] || 0) + f.count;
+  }
+  const fTotal = Object.values(mergedFulfillment).reduce((s, c) => s + c, 0) || 1;
+  const fulfillmentBreakdown = Object.entries(mergedFulfillment).map(([name, count]) => ({
+    name,
+    count,
+    value: Math.round((count / fTotal) * 100)
+  }));
 
-  const labelMap = { unfulfilled: 'Confirmed', packed: 'Processing', shipped: 'Shipped', delivered: 'Delivered', returned: 'Returned' };
-  const fTotal = fulfillmentData.reduce((s, f) => s + f.count, 0) || 1;
+  // Category distribution
+  const totalCatUnits = categoryData.reduce((s, c) => s + (c.count || 0), 0) || 1;
+  const categoryDistribution = categoryData.map(c => ({
+    name: c._id || 'Uncategorized',
+    units: c.count,
+    revenue: c.revenue || 0,
+    value: Math.round((c.count / totalCatUnits) * 100)
+  }));
+
+  const activeCustomers = allBuyerStats.length;
+  const returningBuyers = allBuyerStats.filter(b => b.orders > 1).length;
+  const retentionRate = activeCustomers > 0
+    ? Number(((returningBuyers / activeCustomers) * 100).toFixed(1))
+    : 0;
+  const conversionRate = totalOrdersInPeriod > 0
+    ? Number(((stats.totalOrders / totalOrdersInPeriod) * 100).toFixed(1))
+    : 0;
 
   res.json({
     success: true,
     data: {
       salesData: dailySales,
-      categoryDistribution: categoryData.map(c => ({ name: c._id, value: Math.round((c.count / (stats.productsSold || 1)) * 100) })),
-      fulfillmentBreakdown: fulfillmentData.map(f => ({ name: labelMap[f._id] || 'Confirmed', value: Math.round((f.count / fTotal) * 100) })),
-      topProducts,
-      topCustomers: customerSales.map(c => ({ name: c.name || 'Customer', orders: c.orders, spent: c.spent })),
+      categoryDistribution,
+      fulfillmentBreakdown,
+      topProducts: topProductsRaw,
+      topProductsByRevenue: topProductsRaw.slice(0, 5),
+      topCustomers: allBuyerStats.slice(0, 8).map(c => ({ name: c.name || 'Customer', orders: c.orders, spent: c.spent })),
       totalRevenue: stats.totalRevenue,
       totalOrders: stats.totalOrders,
-      productsSold: stats.productsSold,
-      activeCustomers: customerSales.length,
-      averageOrderValue: stats.totalOrders > 0 ? stats.totalRevenue / stats.totalOrders : 0,
-      revenueTrend: getTrend(stats.totalRevenue, pStats.totalRevenue),
-      ordersTrend: getTrend(stats.totalOrders, pStats.totalOrders),
-      customersTrend: getTrend(newCustCount, prevNewCustCount),
-      productsTrend: 0
+      productsSold,
+      activeCustomers,
+      averageOrderValue,
+      conversionRate,
+      retentionRate,
+      lastOrderDate: latestPaidOrder?.createdAt || null,
+      revenueTrend: calcPctTrend(stats.totalRevenue, pStats.totalRevenue),
+      ordersTrend: calcPctTrend(stats.totalOrders, pStats.totalOrders),
+      aovTrend: calcPctTrend(averageOrderValue, prevAov),
+      activeCustomersTrend: calcPctTrend(activeCustomers, prevActiveCustomers),
+      customersTrend: calcPctTrend(newCustCount, prevNewCustCount),
+      productsTrend: calcPctTrend(productsSold, prevProductsSold),
+      today: {
+        revenue: tPaid.revenue,
+        orders: tPaid.orders,
+        pendingPayments: todayPendingCount,
+        revenueTrend: calcPctTrend(tPaid.revenue, yPaid.revenue),
+        ordersTrend: calcPctTrend(tPaid.orders, yPaid.orders),
+        pendingTrend: calcPctTrend(todayPendingCount, yesterdayPendingCount)
+      },
+      attention: {
+        awaitingShipment: awaitingShipmentCount,
+        failedPayments: failedPaymentsCount,
+        lowAndOutStock,
+        abandonedCarts: {
+          count: (abandonedAgg.count || 0) + (checkoutDraftsCount || 0),
+          value: abandonedAgg.value || 0
+        }
+      },
+      periodBounds: {
+        from: startDate,
+        to: endDate,
+        prevFrom: prevStart,
+        prevTo: prevEnd
+      }
     }
   });
 });
@@ -2065,10 +2388,24 @@ const toggleUserStatus = asyncHandler(async (req, res) => {
     res.status(400); throw new Error('You cannot deactivate your own account');
   }
 
+  // Protection rule: cannot lock/deactivate the last remaining admin or super_admin
+  if (user.isActive !== false) {
+    try {
+      await ensureNotLastAdminOrSuperAdmin(user, 'lock or deactivate');
+    } catch (e) {
+      res.status(e.statusCode || 400);
+      throw e;
+    }
+  }
+
   user.isActive = !user.isActive;
   await user.save();
 
-  logActivity(req, 'TOGGLE_USER_STATUS', user.email, user._id, { isActive: user.isActive });
+  await logActivity(req, 'TOGGLE_USER_STATUS', user.email, user._id, {
+    isActive: user.isActive,
+    targetRole: user.role,
+    targetType: 'user'
+  });
 
   res.json({
     success: true,
@@ -2077,25 +2414,52 @@ const toggleUserStatus = asyncHandler(async (req, res) => {
   });
 });
 
-// @desc    Reset user security (MFA or Phone)
-// @route   PATCH /api/admin/users/:id/security-reset
-// @access  Private/Admin
+// @desc    Reset user security (2FA/MFA or Phone) — requires password re-auth & logs + emails affected user
+// @route   PATCH /api/admin/users/:id/security-reset  &  POST /api/admin/users/:id/reset-2fa
+// @access  Private/Admin (security.reset_2fa)
 const resetUserSecurity = asyncHandler(async (req, res) => {
-  const { type } = req.body;
-  const user = await User.findById(req.params.id);
+  const type = req.body?.type || 'mfa';
+  const password = req.body?.password;
+
+  if (!can(req.user, 'security.reset_2fa')) {
+    res.status(403);
+    throw new Error('Access denied. Required permission: security.reset_2fa');
+  }
+
+  // Verify actor password if supplied directly (in addition to requireRecentReauth)
+  if (password) {
+    const actorDoc = await User.findById(req.user._id).select('+password');
+    if (!actorDoc || !(await actorDoc.comparePassword(password))) {
+      res.status(401);
+      throw new Error('Incorrect password confirmation');
+    }
+  }
+
+  const user = await User.findById(req.params.id).select('+twoFactorSecret +twoFactorBackupCodes');
 
   if (!user) {
     res.status(404);
     throw new Error('User not found');
   }
 
-  if (type === 'mfa') {
+  if (user._id.toString() === req.user._id.toString()) {
+    res.status(400);
+    throw new Error('You cannot reset your own 2FA from here. Use your account security settings or a backup code.');
+  }
+
+  // Only super_admin can reset another super_admin's 2FA
+  if (isSuperAdminRole(user) && !isSuperAdminRole(req.user)) {
+    res.status(403);
+    throw new Error('Only a Super Admin can reset another Super Admin account.');
+  }
+
+  if (type === 'mfa' || type === '2fa') {
     user.twoFactorEnabled = false;
+    user.twoFactorSecret = undefined;
+    user.twoFactorBackupCodes = [];
     user.verificationCode = undefined;
     user.verificationCodeExpires = undefined;
-    
-    // If we ever add TOTP secrets, clear them here too
-    // user.twoFactorSecret = undefined; 
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
   } else if (type === 'phone') {
     user.phone = null;
   } else {
@@ -2103,19 +2467,41 @@ const resetUserSecurity = asyncHandler(async (req, res) => {
     throw new Error('Invalid reset type');
   }
 
-  // Save changes
   await user.save({ validateBeforeSave: false });
 
-  // Log the activity for auditing
-  await logActivity(req, 'SECURITY_RESET', user.email, user._id, { 
-    type,
-    affectedUser: user.email 
+  await logActivity(req, type === 'phone' ? 'SECURITY_RESET_PHONE' : 'RESET_2FA', user.email, user._id, {
+    actionCategory: 'security',
+    resetType: type,
+    targetRole: user.role,
+    targetType: 'user',
+    actorEmail: req.user.email,
+    actorRole: normalizeRole(req.user)
   });
+
+  // Notify affected user by email on every 2FA reset
+  if (type === 'mfa' || type === '2fa') {
+    try {
+      const settings = await Settings.getSettings().catch(() => null);
+      const actorLabel = isSuperAdminRole(req.user) ? 'a Super Admin' : `Admin (${req.user.email})`;
+      await sendEmail({
+        to: user.email,
+        subject: 'Security Notice: Your Two-Factor Authentication Was Reset - Rerendet Coffee',
+        html: getSecurityAlertEmail(
+          user.firstName,
+          `Your Two-Factor Authentication (2FA) was reset by ${actorLabel}. On your next login, you will verify via email code and should set up a new authenticator app immediately.`,
+          settings?.store?.logo
+        )
+      });
+    } catch (emailErr) {
+      console.error('Failed to email user after 2FA reset:', emailErr.message);
+    }
+  }
 
   res.json({
     success: true,
-    message: `${type === 'mfa' ? 'Two-Factor Authentication' : 'Recovery phone'} has been reset for this user.`,
-    data: user
+    message: type === 'phone'
+      ? `Phone number reset for ${user.email}`
+      : `Two-factor authentication reset for ${user.email}. The user has been notified by email.`
   });
 });
 
@@ -2382,18 +2768,21 @@ const getAdminOverview = asyncHandler(async (req, res) => {
 // @access  Private/Admin
 const getAbandonedCartsReport = asyncHandler(async (req, res) => {
   const CheckoutDraft = (await import('../models/CheckoutDraft.js').catch(() => null))?.default;
+  const { startDate, endDate, dateFilter } = resolveReportDateRange(req.query, 'all');
+  const draftDateFilter = startDate ? { updatedAt: { $gte: startDate, $lte: endDate } } : {};
 
   const [pendingOrders, checkoutDrafts, totalOrders, totalPaid] = await Promise.all([
     Order.find({
+      ...dateFilter,
       $or: [{ paymentStatus: 'pending' }, { status: 'pending_payment' }],
       orderStatus: 'open'
     })
       .populate({ path: 'user', select: 'firstName lastName email' })
       .sort({ createdAt: -1 })
       .lean(),
-    CheckoutDraft ? CheckoutDraft.find().sort({ updatedAt: -1 }).lean() : Promise.resolve([]),
-    Order.countDocuments({}),
-    Order.countDocuments({ paymentStatus: 'paid' })
+    CheckoutDraft ? CheckoutDraft.find(draftDateFilter).sort({ updatedAt: -1 }).lean() : Promise.resolve([]),
+    Order.countDocuments(dateFilter),
+    Order.countDocuments({ ...dateFilter, paymentStatus: 'paid' })
   ]);
 
   const abandonedCount = pendingOrders.length + checkoutDrafts.length;
@@ -2464,25 +2853,50 @@ const getAbandonedCartsReport = asyncHandler(async (req, res) => {
 // @route   GET /api/admin/reports/payments
 // @access  Private/Admin
 const getPaymentsReport = asyncHandler(async (req, res) => {
-  const allOrders = await Order.find()
-    .populate({ path: 'user', select: 'firstName lastName email' })
-    .lean();
+  const { dateFilter, prevDateFilter } = resolveReportDateRange(req.query, 'all');
+
+  const [allOrders, prevOrders] = await Promise.all([
+    Order.find(dateFilter)
+      .populate({ path: 'user', select: 'firstName lastName email' })
+      .sort({ createdAt: -1 })
+      .lean(),
+    prevDateFilter
+      ? Order.find(prevDateFilter).select('paymentStatus total').lean()
+      : Promise.resolve([])
+  ]);
 
   const paid = allOrders.filter(o => o.paymentStatus === 'paid');
   const pending = allOrders.filter(o => o.paymentStatus === 'pending');
-  const failed = allOrders.filter(o => o.paymentStatus === 'failed');
+  const failed = allOrders.filter(o => o.paymentStatus === 'failed' || o.paymentStatus === 'expired');
   const refunded = allOrders.filter(o => o.paymentStatus === 'refunded');
+
+  const prevPaid = prevOrders.filter(o => o.paymentStatus === 'paid');
+  const prevPending = prevOrders.filter(o => o.paymentStatus === 'pending');
+  const prevFailed = prevOrders.filter(o => o.paymentStatus === 'failed' || o.paymentStatus === 'expired');
+  const prevRefunded = prevOrders.filter(o => o.paymentStatus === 'refunded');
 
   const totalRevenue = paid.reduce((s, o) => s + (Number(o.total) || 0), 0);
   const refundedAmount = refunded.reduce((s, o) => s + (Number(o.total) || 0), 0);
+  const prevRevenue = prevPaid.reduce((s, o) => s + (Number(o.total) || 0), 0);
+
+  const methodLabels = {
+    mpesa: 'M-Pesa STK',
+    'mpesa-stk': 'M-Pesa STK',
+    paybill: 'M-Pesa Paybill',
+    card: 'Card',
+    cash_on_delivery: 'Cash on Delivery',
+    cod: 'Cash on Delivery',
+    bank_transfer: 'Bank Transfer'
+  };
 
   // Payment method breakdown
   const methodMap = {};
   for (const o of paid) {
-    const method = o.paymentMethod || 'unknown';
-    if (!methodMap[method]) methodMap[method] = { name: method, count: 0, revenue: 0 };
-    methodMap[method].count += 1;
-    methodMap[method].revenue += Number(o.total) || 0;
+    const raw = String(o.paymentMethod || 'unknown').toLowerCase();
+    const label = methodLabels[raw] || (o.paymentMethod || 'Other');
+    if (!methodMap[label]) methodMap[label] = { name: label, count: 0, revenue: 0 };
+    methodMap[label].count += 1;
+    methodMap[label].revenue += Number(o.total) || 0;
   }
   const paymentMethods = Object.values(methodMap).sort((a, b) => b.revenue - a.revenue);
 
@@ -2493,7 +2907,8 @@ const getPaymentsReport = asyncHandler(async (req, res) => {
       const d = new Date(o.createdAt);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       if (!monthlyMap[key]) monthlyMap[key] = { month: key, paid: 0, failed: 0, refunded: 0, pending: 0 };
-      monthlyMap[key][o.paymentStatus] = (monthlyMap[key][o.paymentStatus] || 0) + 1;
+      const bucket = o.paymentStatus === 'expired' ? 'failed' : o.paymentStatus;
+      monthlyMap[key][bucket] = (monthlyMap[key][bucket] || 0) + 1;
     } catch { }
   }
   const monthlyTrend = Object.values(monthlyMap).sort((a, b) => a.month.localeCompare(b.month));
@@ -2514,22 +2929,31 @@ const getPaymentsReport = asyncHandler(async (req, res) => {
           : 0,
         refundRate: paid.length > 0
           ? Number(((refunded.length / paid.length) * 100).toFixed(1))
-          : 0
+          : 0,
+        trends: {
+          paid: calcPctTrend(paid.length, prevPaid.length),
+          revenue: calcPctTrend(totalRevenue, prevRevenue),
+          failed: calcPctTrend(failed.length, prevFailed.length),
+          refunded: calcPctTrend(refunded.length, prevRefunded.length),
+          pending: calcPctTrend(pending.length, prevPending.length)
+        }
       },
       paymentMethods,
       monthlyTrend,
       recentRefunds: refunded.slice(0, 10).map(o => ({
+        orderId: o._id,
         orderNumber: o.orderNumber,
-        customer: o.user ? `${o.user.firstName} ${o.user.lastName}` : '—',
+        customer: resolveOrderCustomerName(o),
         amount: Number(o.total) || 0,
-        method: o.paymentMethod,
-        date: o.updatedAt
+        method: methodLabels[String(o.paymentMethod || '').toLowerCase()] || o.paymentMethod || '—',
+        date: o.updatedAt || o.createdAt
       })),
       recentFailed: failed.slice(0, 10).map(o => ({
+        orderId: o._id,
         orderNumber: o.orderNumber,
-        customer: o.user ? `${o.user.firstName} ${o.user.lastName}` : '—',
+        customer: resolveOrderCustomerName(o),
         amount: Number(o.total) || 0,
-        method: o.paymentMethod,
+        method: methodLabels[String(o.paymentMethod || '').toLowerCase()] || o.paymentMethod || '—',
         date: o.createdAt
       }))
     }
@@ -2540,9 +2964,36 @@ const getPaymentsReport = asyncHandler(async (req, res) => {
 // @route   GET /api/admin/reports/customers
 // @access  Private/Admin
 const getCustomersReport = asyncHandler(async (req, res) => {
-  const allOrders = await Order.find({ paymentStatus: { $in: ['paid', 'pending'] } })
-    .populate({ path: 'user', select: 'firstName lastName email createdAt' })
-    .lean();
+  const { dateFilter, prevDateFilter } = resolveReportDateRange(req.query, 'all');
+
+  const [allOrders, prevPeriodOrders] = await Promise.all([
+    Order.find({ ...dateFilter, paymentStatus: { $in: ['paid', 'pending'] } })
+      .populate({ path: 'user', select: 'firstName lastName email createdAt' })
+      .lean(),
+    prevDateFilter
+      ? Order.find({ ...prevDateFilter, paymentStatus: { $in: ['paid', 'pending'] } })
+          .select('user contact shippingAddress guestTokenHash total')
+          .lean()
+      : Promise.resolve([])
+  ]);
+
+  // Compute previous period customer metrics for % trend badges
+  const prevMap = {};
+  for (const o of prevPeriodOrders) {
+    const id = (
+      o.user?._id || o.user || o.contact?.phone || o.shippingAddress?.phone || o.guestTokenHash || o._id
+    ).toString();
+    if (!prevMap[id]) prevMap[id] = { count: 0, spent: 0 };
+    prevMap[id].count += 1;
+    prevMap[id].spent += Number(o.total) || 0;
+  }
+  const prevList = Object.values(prevMap);
+  const prevTotal = prevList.length;
+  const prevNew = prevList.filter(c => c.count === 1).length;
+  const prevReturning = prevList.filter(c => c.count > 1).length;
+  const prevRev = prevPeriodOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
+  const prevClv = prevTotal > 0 ? prevRev / prevTotal : 0;
+  const prevRetRate = prevTotal > 0 ? (prevReturning / prevTotal) * 100 : 0;
 
   // Group orders by customer (userId or guest phone/guestTokenHash)
   const customerOrdersMap = {};
@@ -2624,7 +3075,15 @@ const getCustomersReport = asyncHandler(async (req, res) => {
         returningRate: totalCustomers > 0 ? Number(((returningCustomers.length / totalCustomers) * 100).toFixed(1)) : 0,
         avgOrdersPerCustomer,
         clv,
-        returningClv
+        returningClv,
+        retentionRate: totalCustomers > 0 ? Number(((returningCustomers.length / totalCustomers) * 100).toFixed(1)) : 0,
+        trends: {
+          total: calcPctTrend(totalCustomers, prevTotal),
+          new: calcPctTrend(newCustomers.length, prevNew),
+          returning: calcPctTrend(returningCustomers.length, prevReturning),
+          clv: calcPctTrend(clv, prevClv),
+          retentionRate: calcPctTrend(totalCustomers > 0 ? (returningCustomers.length / totalCustomers) * 100 : 0, prevRetRate)
+        }
       },
       newCustomerTrend,
       topReturning,
@@ -2637,30 +3096,43 @@ const getCustomersReport = asyncHandler(async (req, res) => {
 // @route   GET /api/admin/reports/inventory
 // @access  Private/Admin
 const getInventoryReport = asyncHandler(async (req, res) => {
-  const products = await Product.find().lean();
-  const LOW_THRESHOLD = 10;
+  const products = await Product.find()
+    .populate({ path: 'categoryId', select: 'name slug' })
+    .lean();
 
-  const getStock = p => p.inventory?.stock ?? p.stock ?? 0;
-
-  const inStock = products.filter(p => getStock(p) > LOW_THRESHOLD);
-  const lowStock = products.filter(p => getStock(p) > 0 && getStock(p) <= LOW_THRESHOLD);
-  const outOfStock = products.filter(p => getStock(p) === 0);
-
-  const totalInventoryValue = products.reduce((s, p) => {
-    const price = p.price || p.sizes?.[0]?.price || 0;
-    return s + (Number(price) * getStock(p));
-  }, 0);
+  const getPhysicalStock = (p) => Number(p.inventory?.physicalStock ?? p.inventory?.stock ?? p.stock ?? 0);
+  const getReservedStock = (p) => Number(p.inventory?.reservedStock ?? 0);
+  const getAvailableStock = (p) => Math.max(0, getPhysicalStock(p) - getReservedStock(p));
+  const getThreshold = (p) => Number(p.inventory?.lowStockThreshold ?? 10);
+  const getUnitPrice = (p) => Number(p.sizes?.[0]?.price ?? p.price ?? 0);
+  const getCategoryName = (p) => p.categoryId?.name || p.category || 'Uncategorized';
 
   const stockList = products
-    .sort((a, b) => getStock(a) - getStock(b))
-    .map(p => ({
-      id: p._id,
-      name: p.name,
-      category: p.category,
-      stock: getStock(p),
-      price: p.price || p.sizes?.[0]?.price || 0,
-      status: getStock(p) === 0 ? 'out' : getStock(p) <= LOW_THRESHOLD ? 'low' : 'ok'
-    }));
+    .map(p => {
+      const stock = getAvailableStock(p);
+      const physicalStock = getPhysicalStock(p);
+      const reservedStock = getReservedStock(p);
+      const threshold = getThreshold(p);
+      const price = getUnitPrice(p);
+      return {
+        id: p._id,
+        name: p.name,
+        category: getCategoryName(p),
+        stock,
+        physicalStock,
+        reservedStock,
+        lowStockThreshold: threshold,
+        price,
+        inventoryValue: price * physicalStock,
+        status: stock <= 0 ? 'out' : stock <= threshold ? 'low' : 'ok'
+      };
+    })
+    .sort((a, b) => a.stock - b.stock);
+
+  const inStock = stockList.filter(p => p.status === 'ok');
+  const lowStock = stockList.filter(p => p.status === 'low');
+  const outOfStock = stockList.filter(p => p.status === 'out');
+  const totalInventoryValue = stockList.reduce((s, p) => s + p.inventoryValue, 0);
 
   res.json({
     success: true,
@@ -2673,8 +3145,8 @@ const getInventoryReport = asyncHandler(async (req, res) => {
         totalInventoryValue
       },
       stockList,
-      lowStockItems: stockList.filter(p => p.status === 'low'),
-      outOfStockItems: stockList.filter(p => p.status === 'out')
+      lowStockItems: lowStock,
+      outOfStockItems: outOfStock
     }
   });
 });
@@ -2683,8 +3155,11 @@ const getInventoryReport = asyncHandler(async (req, res) => {
 // @route   GET /api/admin/reports/coupons
 // @access  Private/Admin
 const getCouponsReport = asyncHandler(async (req, res) => {
+  const { dateFilter } = resolveReportDateRange(req.query, 'all');
+
   const ordersWithCoupons = await Order.find({
-    couponCode: { $exists: true, $ne: null, $ne: '' }
+    ...dateFilter,
+    couponCode: { $exists: true, $nin: [null, ''] }
   })
     .populate({ path: 'user', select: 'firstName lastName email' })
     .lean();
@@ -2692,16 +3167,17 @@ const getCouponsReport = asyncHandler(async (req, res) => {
   // Group by coupon code
   const couponMap = {};
   for (const o of ordersWithCoupons) {
-    const code = (o.couponCode || '').toUpperCase();
+    const code = String(o.couponCode || '').trim().toUpperCase();
     if (!code) continue;
+    const discountVal = Number(o.discountAmount || o.discount || 0);
     if (!couponMap[code]) couponMap[code] = { code, uses: 0, totalDiscount: 0, totalRevenue: 0, orders: [] };
     couponMap[code].uses += 1;
-    couponMap[code].totalDiscount += Number(o.discountAmount) || 0;
+    couponMap[code].totalDiscount += discountVal;
     couponMap[code].totalRevenue += Number(o.total) || 0;
     couponMap[code].orders.push({
       orderNumber: o.orderNumber,
-      customer: o.user ? `${o.user.firstName} ${o.user.lastName}` : '—',
-      discount: Number(o.discountAmount) || 0,
+      customer: resolveOrderCustomerName(o),
+      discount: discountVal,
       total: Number(o.total) || 0,
       date: o.createdAt
     });
@@ -2710,12 +3186,13 @@ const getCouponsReport = asyncHandler(async (req, res) => {
   const coupons = Object.values(couponMap).sort((a, b) => b.uses - a.uses);
   const totalDiscountGiven = coupons.reduce((s, c) => s + c.totalDiscount, 0);
   const totalCouponRevenue = coupons.reduce((s, c) => s + c.totalRevenue, 0);
+  const totalCouponsUsed = coupons.reduce((s, c) => s + c.uses, 0);
 
   res.json({
     success: true,
     data: {
       summary: {
-        totalCouponsUsed: ordersWithCoupons.length,
+        totalCouponsUsed,
         uniqueCodes: coupons.length,
         totalDiscountGiven,
         totalCouponRevenue

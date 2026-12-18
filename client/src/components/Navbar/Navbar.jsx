@@ -10,6 +10,7 @@ import {
   FaMoon
 } from 'react-icons/fa';
 import { AppContext } from '../../context/AppContext';
+import ChristmasLogoHat from '../UI/ChristmasLogoHat';
 import './Navbar.css';
 
 function Navbar() {
@@ -152,6 +153,7 @@ function Navbar() {
             title={publicSettings?.store?.name || "Rerendet Coffee"}
             aria-label={`${publicSettings?.store?.name || 'Rerendet Coffee'} Home`}
           >
+            <ChristmasLogoHat variant="navbar" />
             <img
               src={publicSettings?.store?.logo || "/rerendet-logo.png"}
               alt={publicSettings?.store?.name || "Rerendet Coffee"}

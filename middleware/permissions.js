@@ -1,72 +1,27 @@
-// middleware/permissions.js - GRANULAR PERMISSION SCOPE SYSTEM
+// middleware/permissions.js — Unified Permission Enforcement Middleware
 import { SESSION_IDLE_TIMEOUT_MS } from '../config/tokenConfig.js';
+import {
+  ROLE_PERMISSIONS,
+  can,
+  isSuperAdminRole,
+  normalizeRole
+} from '../config/permissionsConfig.js';
+import { logActivity } from '../utils/activityLogger.js';
 
-export const ROLE_PERMISSIONS = {
-  admin: [
-    'orders.read',
-    'orders.write',
-    'payments.read',
-    'payments.verify',
-    'payments:verify',
-    'payments.override',
-    'inventory.read',
-    'inventory.write',
-    'users.read',
-    'users.manage',
-    'reports.read',
-    'settings.manage',
-    'settings.security'
-  ],
-  super_admin: [
-    'orders.read',
-    'orders.write',
-    'payments.read',
-    'payments.verify',
-    'payments:verify',
-    'payments.override',
-    'inventory.read',
-    'inventory.write',
-    'users.read',
-    'users.manage',
-    'reports.read',
-    'settings.manage',
-    'settings.security'
-  ],
-  'super-admin': [
-    'orders.read',
-    'orders.write',
-    'payments.read',
-    'payments.verify',
-    'payments:verify',
-    'payments.override',
-    'inventory.read',
-    'inventory.write',
-    'users.read',
-    'users.manage',
-    'reports.read',
-    'settings.manage',
-    'settings.security'
-  ],
-  owner: [
-    'orders.read',
-    'orders.write',
-    'payments.read',
-    'payments.verify',
-    'payments:verify',
-    'payments.override',
-    'inventory.read',
-    'inventory.write',
-    'users.read',
-    'reports.read',
-    'settings.manage'
-  ],
-  fulfillment_staff: [
-    'orders.read',
-    'orders.write',
-    'inventory.read'
-  ]
-};
+export { ROLE_PERMISSIONS, can, normalizeRole };
 
+const FINANCE_READ_SCOPES = new Set([
+  'payments.view',
+  'payments.read',
+  'statements.view',
+  'reports.view',
+  'reports.read'
+]);
+
+/**
+ * Middleware factory: requirePermission('refunds.issue') or requireCan('system.maintenance')
+ * Enforces permission checks via config/permissionsConfig.js without role hardcoding in routes.
+ */
 export const requirePermission = (scope) => {
   return async (req, res, next) => {
     if (!req.user) {
@@ -76,18 +31,30 @@ export const requirePermission = (scope) => {
       });
     }
 
-    const role = req.user.role || (req.user.userType === 'admin' ? 'admin' : 'customer');
-    const allowedScopes = ROLE_PERMISSIONS[role] || ROLE_PERMISSIONS[role?.replace('-', '_')] || (req.user.userType === 'admin' ? ROLE_PERMISSIONS.admin : []);
+    if (req.user.isActive === false) {
+      return res.status(403).json({
+        success: false,
+        message: 'Account is deactivated.'
+      });
+    }
 
-    if (!allowedScopes.includes(scope)) {
+    if (!can(req.user, scope)) {
       return res.status(403).json({
         success: false,
         message: `Access denied. Required permission: ${scope}`
       });
     }
 
-    // Security Re-Authentication Check for sensitive permissions
-    if (scope === 'settings.security' || scope === 'payments.override') {
+    // Idle session enforcement for high-risk permissions
+    if (
+      scope === 'settings.security' ||
+      scope === 'payments.override' ||
+      scope === 'refunds.issue' ||
+      scope === 'system.gateway_keys' ||
+      scope === 'system.maintenance' ||
+      scope === 'admins.create' ||
+      scope === 'admins.remove'
+    ) {
       if (req.user.jti) {
         try {
           const AdminSession = (await import('../models/AdminSession.js')).default;
@@ -107,6 +74,23 @@ export const requirePermission = (scope) => {
       }
     }
 
+    // Audit every read-only finance access by super_admin (for debugging transparency)
+    if (isSuperAdminRole(req.user) && FINANCE_READ_SCOPES.has(scope)) {
+      logActivity(
+        req,
+        'SUPER_ADMIN_FINANCE_READ',
+        `${req.method} ${req.originalUrl}`,
+        req.user._id,
+        {
+          actionCategory: 'finance_read_audit',
+          scope,
+          actorRole: 'super_admin'
+        }
+      ).catch(() => { });
+    }
+
     next();
   };
 };
+
+export const requireCan = requirePermission;

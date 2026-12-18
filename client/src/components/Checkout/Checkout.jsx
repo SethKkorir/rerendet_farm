@@ -1521,14 +1521,9 @@ function Checkout() {
                   aria-describedby={touched.county && fieldErrors.county ? 'chk-county-error' : undefined}
                 >
                   <option value="">Select county ({kenyanCounties.length} counties)</option>
-                  {kenyanCounties.map((c) => {
-                    const feeVal = countyPriceMap[normalizeCountyKey(c)];
-                    return (
-                      <option key={c} value={c}>
-                        {c}{feeVal !== undefined ? ` — KES ${Number(feeVal).toLocaleString()}` : ''}
-                      </option>
-                    );
-                  })}
+                  {kenyanCounties.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
                 </select>
                 {touched.county && fieldErrors.county && (
                   <p id="chk-county-error" className="chk-error-msg" role="alert">

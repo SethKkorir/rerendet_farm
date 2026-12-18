@@ -2,10 +2,27 @@
 import nodemailer from 'nodemailer';
 import mongoose from 'mongoose';
 import Settings from '../models/Settings.js';
+import {
+  buildUnsubscribeLinks,
+  injectUnsubscribeFooter,
+  isEmailUnsubscribed
+} from './unsubscribeToken.js';
 
 const realSendEmail = async (options) => {
   try {
-    console.log('[Direct SMTP] Attempting to send email to:', options.email || options.to);
+    const recipient = options.email || options.to;
+    console.log('[Direct SMTP] Attempting to send email to:', recipient);
+
+    const isMarketingEmail = options.category === 'marketing' || options.includeUnsubscribe === true;
+
+    // Enforce opt-out for all marketing & promotional emails before sending
+    if (isMarketingEmail && recipient && !options.bypassUnsubscribeCheck) {
+      const optedOut = await isEmailUnsubscribed(recipient);
+      if (optedOut) {
+        console.log(`⏭️ [Unsubscribe Guard] Skipping marketing email to opted-out recipient: ${recipient}`);
+        return { skipped: true, reason: 'unsubscribed', messageId: null };
+      }
+    }
 
     // Fetch dynamic settings from DB if connected
     let emailConfig = null;
@@ -99,13 +116,41 @@ const realSendEmail = async (options) => {
         })
       : options.attachments;
 
+    // Prepare HTML & RFC 8058 List-Unsubscribe headers for marketing/promotional emails
+    let finalHtml = options.html;
+    let extraHeaders = options.headers ? { ...options.headers } : undefined;
+
+    if (isMarketingEmail && recipient && typeof recipient === 'string' && recipient.includes('@')) {
+      try {
+        const { pageUrl, oneClickUrl } = buildUnsubscribeLinks({
+          email: recipient,
+          campaignId: options.campaignId || null,
+          category: 'marketing'
+        });
+
+        finalHtml = injectUnsubscribeFooter(finalHtml, {
+          unsubscribeUrl: pageUrl,
+          unsubscribeText: emailConfig?.unsubscribeText || 'Unsubscribe'
+        });
+
+        extraHeaders = {
+          ...(extraHeaders || {}),
+          'List-Unsubscribe': `<${oneClickUrl}>, <${pageUrl}>`,
+          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'
+        };
+      } catch (unsubErr) {
+        console.warn('⚠️ Failed to attach unsubscribe metadata:', unsubErr.message);
+      }
+    }
+
     const mailOptions = {
       from: fromEmail,
       to: options.to || options.email,
       subject: options.subject,
       text: options.text,
-      html: options.html,
+      html: finalHtml,
       attachments: normalizedAttachments,
+      ...(extraHeaders ? { headers: extraHeaders } : {})
     };
 
     const info = await transporter.sendMail(mailOptions);

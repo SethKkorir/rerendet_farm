@@ -167,6 +167,37 @@ export const silentRefreshSession = async (scopeOverride = null, { silentCheck =
   }
 };
 
+let cachedReauthToken = null;
+let cachedReauthExpiresAt = 0;
+let activeReauthPromise = null;
+
+const requestReauthToken = (message) => {
+  if (cachedReauthToken && Date.now() < cachedReauthExpiresAt) {
+    return Promise.resolve(cachedReauthToken);
+  }
+  if (activeReauthPromise) return activeReauthPromise;
+
+  activeReauthPromise = new Promise((resolve, reject) => {
+    window.dispatchEvent(new CustomEvent('rerendet:reauth-required', {
+      detail: {
+        message,
+        resolve: (token) => {
+          cachedReauthToken = token;
+          cachedReauthExpiresAt = Date.now() + 4.5 * 60 * 1000;
+          activeReauthPromise = null;
+          resolve(token);
+        },
+        reject: (err) => {
+          activeReauthPromise = null;
+          reject(err);
+        }
+      }
+    }));
+  });
+
+  return activeReauthPromise;
+};
+
 API.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -174,6 +205,25 @@ API.interceptors.response.use(
 
     // Reject immediately if no request config exists
     if (!original) return Promise.reject(error);
+
+    // Handle 403 REAUTH_REQUIRED automatically via password confirmation modal & retry
+    if (
+      error.response?.status === 403 &&
+      error.response?.data?.code === 'REAUTH_REQUIRED' &&
+      !original._reauthRetried
+    ) {
+      original._reauthRetried = true;
+      try {
+        const reauthToken = await requestReauthToken(error.response?.data?.message);
+        if (reauthToken) {
+          original.headers = original.headers || {};
+          original.headers['x-reauth-token'] = reauthToken;
+          return API(original);
+        }
+      } catch (reauthErr) {
+        return Promise.reject(reauthErr);
+      }
+    }
 
     // Handle 429 Too Many Requests
     if (error.response?.status === 429) {
@@ -307,10 +357,12 @@ export const getActivityLogs = (params) => API.get('/admin/logs', { params });
 export const getAdminSessions = () => API.get('/admin/sessions');
 export const revokeAdminSession = (jti) => API.delete(`/admin/sessions/${jti}`);
 export const revokeAllOtherAdminSessions = () => API.delete('/admin/sessions/mine/all');
+export const revokeAllAdminSessionsGlobal = (includeSelf = false) => API.delete('/admin/sessions/global/all', { data: { includeSelf } });
+export const getDeveloperOverview = () => API.get('/admin/sessions/developer-overview');
 export const getAdminUsers = (params) => API.get('/admin/users', { params });
 export const updateUserRole = (id, role) => API.put(`/admin/users/${id}/role`, { role });
 export const deleteUser = (id) => API.delete(`/admin/users/${id}`);
-export const resetUserSecurity = (id, type) => API.patch(`/admin/users/${id}/security-reset`, { type });
+export const resetUserSecurity = (id, type, password) => API.patch(`/admin/users/${id}/security-reset`, { type, ...(password ? { password } : {}) });
 export const generateUserPasswordReset = (id) => API.post(`/admin/users/${id}/generate-password-reset`);
 export const unlockCustomerPassword = (id, payload) => API.put(`/admin/users/${id}/unlock-password`, payload);
 export const getAdminOrders = (params) => API.get('/admin/orders', { params });
@@ -397,13 +449,14 @@ export const getProductById = (id) => API.get(`/products/${id}`);
 
 // ---- Extended Reports ----
 export const getFunnelReport = (params) => API.get('/admin/funnel', { params });
-export const getAbandonedCartsReport = () => API.get('/admin/reports/abandoned-carts');
-export const getPaymentsReport = () => API.get('/admin/reports/payments');
-export const getCustomersReport = () => API.get('/admin/reports/customers');
+export const getAbandonedCartsReport = (params) => API.get('/admin/reports/abandoned-carts', { params });
+export const getPaymentsReport = (params) => API.get('/admin/reports/payments', { params });
+export const getCustomersReport = (params) => API.get('/admin/reports/customers', { params });
 export const getInventoryReport = () => API.get('/admin/reports/inventory');
-export const getCouponsReport = () => API.get('/admin/reports/coupons');
+export const getCouponsReport = (params) => API.get('/admin/reports/coupons', { params });
 export const getPaymentTransactions = (params) => API.get('/admin/payments', { params });
 export const getReconciliationReport = () => API.get('/admin/reports/reconciliation');
+export const getMpesaFailureReasons = () => API.get('/admin/reports/mpesa-failure-reasons');
 export const getStatementReport = (params) => API.get('/admin/reports/statement', { params });
 
 // ---- CSV Exports ----

@@ -6,6 +6,9 @@ import sendEmail from '../utils/sendEmail.js';
 import { getMaintenanceEmail, getMaintenanceResolvedEmail } from '../utils/emailTemplates.js';
 import settingsService from '../services/settingsService.js';
 import { getMpesaConfiguration } from '../services/mpesaService.js';
+import { can, normalizeRole } from '../config/permissionsConfig.js';
+import { invalidateMaintenanceCache } from '../middleware/maintenanceMiddleware.js';
+import { logActivity } from '../utils/activityLogger.js';
 
 const maskSecret = (val) => {
   if (!val || typeof val !== 'string') return val;
@@ -60,6 +63,39 @@ const updateSettings = asyncHandler(async (req, res) => {
   try {
     console.log('🔧 Updating settings...');
 
+    const currentSettings = await Settings.getSettings().catch(() => null);
+
+    // Permission check: toggling or editing maintenance mode is super_admin only (system.maintenance)
+    if (req.body.maintenance !== undefined) {
+      const prevEnabled = Boolean(currentSettings?.maintenance?.enabled);
+      const nextEnabled = req.body.maintenance?.enabled !== undefined ? Boolean(req.body.maintenance.enabled) : prevEnabled;
+      const msgChanged = req.body.maintenance?.message !== undefined && req.body.maintenance.message !== currentSettings?.maintenance?.message;
+      const backChanged = req.body.maintenance?.expectedBackAt !== undefined;
+
+      if ((prevEnabled !== nextEnabled || msgChanged || backChanged) && !can(req.user, 'system.maintenance')) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. Only Super Admin can manage maintenance mode (system.maintenance).'
+        });
+      }
+    }
+
+    // Permission check: changing payment/payout/gateway/SMTP settings is super_admin only (system.gateway_keys)
+    if ((req.body.payment !== undefined || req.body.email !== undefined) && !can(req.user, 'system.gateway_keys')) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. Only Super Admin can modify payment, gateway, or SMTP settings (system.gateway_keys).'
+      });
+    }
+
+    // Permission check: changing admin visibility controls or system security policies is super_admin only
+    if ((req.body.adminVisibility !== undefined || req.body.security !== undefined) && !can(req.user, 'system.settings')) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. Only Super Admin can modify system security or admin visibility settings (system.settings).'
+      });
+    }
+
     const updatePayload = { ...req.body };
     if (updatePayload.payment) {
       const keysToClean = [
@@ -88,6 +124,36 @@ const updateSettings = asyncHandler(async (req, res) => {
         upsert: true
       }
     );
+
+    // Immediately invalidate maintenance cache & write audit entry when maintenance or payment settings change
+    if (updatePayload.maintenance !== undefined) {
+      invalidateMaintenanceCache();
+      await logActivity(
+        req,
+        'MAINTENANCE_TOGGLE',
+        `Maintenance mode ${updatedSettings?.maintenance?.enabled ? 'ENABLED' : 'DISABLED'}`,
+        updatedSettings._id,
+        {
+          actionCategory: 'system',
+          enabled: Boolean(updatedSettings?.maintenance?.enabled),
+          expectedBackAt: updatedSettings?.maintenance?.expectedBackAt || null,
+          actorRole: normalizeRole(req.user)
+        }
+      ).catch(() => { });
+    }
+
+    if (updatePayload.payment !== undefined) {
+      await logActivity(
+        req,
+        'GATEWAY_SETTINGS_UPDATE',
+        'Updated payment / gateway settings',
+        updatedSettings._id,
+        {
+          actionCategory: 'security',
+          actorRole: normalizeRole(req.user)
+        }
+      ).catch(() => { });
+    }
 
     // Sync DeliveryZone collection if county shipping rates were updated
     if (Array.isArray(updatePayload.countyShipping) && updatePayload.countyShipping.length > 0) {

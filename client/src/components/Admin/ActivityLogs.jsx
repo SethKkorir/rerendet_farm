@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useContext, useCallback, useMemo } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { AppContext } from '../../context/AppContext';
-import { 
+import API, { 
   getActivityLogs, 
   getAdminSessions, 
   revokeAdminSession, 
-  revokeAllOtherAdminSessions 
+  revokeAllOtherAdminSessions,
+  revokeAllAdminSessionsGlobal
 } from '../../api/api';
 import moment from 'moment';
 import { 
@@ -15,6 +16,7 @@ import {
   FaMobileAlt, 
   FaShieldAlt, 
   FaSync, 
+  FaDownload, 
   FaSearch, 
   FaFilter, 
   FaTimes, 
@@ -30,7 +32,7 @@ import {
 import './ActivityLogs.css';
 
 const ActivityLogs = () => {
-  const { user, token, showAlert, showNotification } = useContext(AppContext);
+  const { user, token, showAlert, showNotification, isSuperAdmin } = useContext(AppContext);
   const notify = showAlert || showNotification;
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -182,6 +184,23 @@ const ActivityLogs = () => {
     }
   };
 
+  const handleRevokeAllGlobal = async () => {
+    if (!window.confirm('GLOBAL KILL SWITCH: Revoke ALL active sessions across EVERY admin account (except your current session)?')) return;
+    try {
+      setRevokingAll(true);
+      const res = await revokeAllAdminSessionsGlobal(false);
+      if (res.data?.success) {
+        if (notify) notify(res.data.message || 'All other admin sessions revoked globally.', 'success');
+        fetchSessions();
+      }
+    } catch (err) {
+      console.error('Failed to globally revoke sessions:', err);
+      if (notify) notify(err.response?.data?.message || 'Failed to revoke all admin sessions', 'error');
+    } finally {
+      setRevokingAll(false);
+    }
+  };
+
   // ══════════════════════════════════════════════════════════════════════
   // HELPER FORMATTERS
   // ══════════════════════════════════════════════════════════════════════
@@ -265,6 +284,33 @@ const ActivityLogs = () => {
             <span>Active Sessions & Devices</span>
             {sessions.length > 0 && <span className="tab-counter highlight">{sessions.length}</span>}
           </button>
+
+          {activeTab === 'activity' && (
+            <button
+              type="button"
+              className="hub-tab-btn"
+              style={{ marginLeft: 'auto' }}
+              onClick={async () => {
+                try {
+                  const res = await API.get('/admin/audit-log/export', {
+                    params: { search: searchQuery, actionCategory, startDate, endDate },
+                    responseType: 'blob'
+                  });
+                  const url = URL.createObjectURL(new Blob([res.data], { type: 'text/csv;charset=utf-8;' }));
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `audit-log-${new Date().toISOString().split('T')[0]}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                } catch (err) {
+                  if (notify) notify(err?.response?.data?.message || 'Failed to export audit log', 'error');
+                }
+              }}
+            >
+              <FaDownload />
+              <span>Export CSV</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -576,14 +622,27 @@ const ActivityLogs = () => {
               </div>
             </div>
 
-            <button
-              className="btn-revoke-all"
-              onClick={handleRevokeAllOthers}
-              disabled={revokingAll}
-            >
-              <FaSignOutAlt className={revokingAll ? 'spin' : ''} />
-              <span>{revokingAll ? 'Terminating Devices…' : 'Revoke All Other Sessions'}</span>
-            </button>
+            <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+              <button
+                className="btn-revoke-all"
+                onClick={handleRevokeAllOthers}
+                disabled={revokingAll}
+              >
+                <FaSignOutAlt className={revokingAll ? 'spin' : ''} />
+                <span>{revokingAll ? 'Terminating…' : 'Revoke My Other Devices'}</span>
+              </button>
+              {isSuperAdmin && (
+                <button
+                  className="btn-revoke-all"
+                  style={{ background: '#dc2626', color: '#ffffff', borderColor: '#dc2626' }}
+                  onClick={handleRevokeAllGlobal}
+                  disabled={revokingAll}
+                >
+                  <FaSignOutAlt className={revokingAll ? 'spin' : ''} />
+                  <span>Revoke All Admin Sessions</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Sessions Table Area */}

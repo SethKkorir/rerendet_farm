@@ -15,6 +15,7 @@ import {
   FaArrowRight
 } from 'react-icons/fa';
 import { getWhatsAppLink } from '../../utils/whatsappHelper';
+import ChristmasLogoHat from '../UI/ChristmasLogoHat';
 import './Footer.css';
 
 const Footer = () => {
@@ -56,14 +57,17 @@ const Footer = () => {
           {/* ── Center Anchor: Prominent Emblem Logo & Social ── */}
           <div className="footer-center-anchor">
             <Link to="/" className="footer-logo-link" title={storeName} aria-label={storeName}>
-              <img
-                src={store.logo || '/rerendet-logo.png'}
-                alt={storeName}
-                className="footer-logo-image"
-                onError={(e) => {
-                  e.target.src = '/rerendet-logo.png';
-                }}
-              />
+              <span className="footer-logo-wrap">
+                <ChristmasLogoHat variant="footer" />
+                <img
+                  src={store.logo || '/rerendet-logo.png'}
+                  alt={storeName}
+                  className="footer-logo-image"
+                  onError={(e) => {
+                    e.target.src = '/rerendet-logo.png';
+                  }}
+                />
+              </span>
               <span className="footer-brand-title">Rerendet</span>
               <span className="footer-brand-sub">Coffee Farm · Bomet County, Kenya</span>
             </Link>

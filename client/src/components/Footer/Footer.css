@@ -160,6 +160,13 @@
   transform: scale(1.03);
 }
 
+.footer-logo-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .footer-logo-image {
   width: 104px;
   height: 104px;

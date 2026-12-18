@@ -22,6 +22,7 @@ const BackToTop = lazy(() => import('./components/BackToTop/BackToTop'));
 const Notification = lazy(() => import('./components/Notification/Notification'));
 const AuthModal = lazy(() => import('./components/Auth/AuthModal'));
 const SessionLock = lazy(() => import('./components/Auth/SessionLock'));
+const ReauthModal = lazy(() => import('./components/Auth/ReauthModal'));
 const SeasonalEffects = lazy(() => import('./components/UI/SeasonalEffects'));
 const WhatsAppSupport = lazy(() => import('./components/UI/WhatsAppSupport'));
 const ProductDetail = lazy(() => import('./components/Product/ProductDetail'));
@@ -40,6 +41,7 @@ const PolicyPage = lazy(() => import('./pages/PolicyPage'));
 const Blog = lazy(() => import('./pages/Blog'));
 const BlogPost = lazy(() => import('./pages/BlogPost'));
 const TrackOrder = lazy(() => import('./pages/TrackOrder'));
+const Unsubscribe = lazy(() => import('./pages/Unsubscribe'));
 const Auth = lazy(() => import('./pages/Auth'));
 const EmergencySuperGate = lazy(() => import('./pages/EmergencySuperGate'));
 
@@ -186,6 +188,7 @@ function App() {
       <Suspense fallback={<PageLoader />}>
         <Notification />
         <SessionLock />
+        <ReauthModal />
         <SeasonalEffects />
         
         {!isAdminRoute && !isEmergencyRoute && <Navbar />}
@@ -225,6 +228,7 @@ function App() {
           <Route path="/track-order" element={<TrackOrder />} />
           <Route path="/track-order/:id" element={<OrderTracking />} />
           <Route path="/order-tracking/:id" element={<OrderTracking />} />
+          <Route path="/unsubscribe" element={<Unsubscribe />} />
           <Route path="/privacy-policy" element={<PolicyPage type="privacyPolicy" title="Privacy Policy" />} />
           <Route path="/terms-conditions" element={<PolicyPage type="termsConditions" title="Terms & Conditions" />} />
           <Route path="/refund-policy" element={<PolicyPage type="refundPolicy" title="Refund Policy" />} />

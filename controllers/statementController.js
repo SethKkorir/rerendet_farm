@@ -39,7 +39,10 @@ const aggregateLedgerData = async (startDate, endDate, userId = null) => {
 
   const orders = await Order.find(query)
     .populate('user')
-    .populate('items.product')
+    .populate({
+      path: 'items.product',
+      populate: { path: 'categoryId', select: 'name slug' }
+    })
     .sort({ createdAt: 1 });
 
   let totalMoneyIn = 0;
@@ -51,8 +54,8 @@ const aggregateLedgerData = async (startDate, endDate, userId = null) => {
     const isRefund = order.paymentStatus === 'refunded';
 
     // Build rich description listing products and categories dynamically
-    const itemStrings = order.items.map((item) => {
-      const category = item.product?.category || 'General';
+    const itemStrings = (order.items || []).map((item) => {
+      const category = item.product?.categoryId?.name || item.product?.category || 'General';
       return `${item.name} (${category}) x${item.quantity}`;
     });
     
@@ -63,10 +66,10 @@ const aggregateLedgerData = async (startDate, endDate, userId = null) => {
         ? `Refund received for: ${itemStrings.join(', ')}`
         : `Purchase: ${itemStrings.join(', ')}`;
     } else {
-      // From Store POV
-      const customerName = order.shippingAddress 
-        ? `${order.shippingAddress.firstName} ${order.shippingAddress.lastName}`
-        : (order.user ? `${order.user.firstName} ${order.user.lastName}` : 'Walk-in Customer');
+      // From Store POV (safely handles guest & registered buyers)
+      const shipName = `${order.shippingAddress?.firstName || ''} ${order.shippingAddress?.lastName || ''}`.trim();
+      const userName = order.user ? `${order.user.firstName || ''} ${order.user.lastName || ''}`.trim() : '';
+      const customerName = order.contact?.name || shipName || order.shippingAddress?.name || userName || 'Walk-in Customer';
       
       description = isRefund
         ? `Refund paid to ${customerName} for: ${itemStrings.join(', ')}`
@@ -106,7 +109,7 @@ const aggregateLedgerData = async (startDate, endDate, userId = null) => {
     return {
       id: order._id,
       date: order.createdAt,
-      transactionId: order.transactionId || order.manualTransactionId || `REF-${order.orderNumber.split('-')[1]}`,
+      transactionId: order.transactionId || order.manualTransactionId || `REF-${String(order.orderNumber || order._id).split('-').pop()}`,
       orderNumber: order.orderNumber,
       paymentMethod: order.paymentMethod,
       description,
@@ -313,33 +316,14 @@ export const getStatementReport = async (req, res) => {
       border: { size: 0.2, color: BORDER_COLOR }
     });
 
-    // 5. Signature and Footer
-    const footerOffset = doc.y > H - 100 ? doc.addPage().y + 50 : doc.y + 40;
-    
-    // Draw signature
-    doc.font('Times-Italic').fontSize(16).fillColor('#6F4E37').text('Rerendet Coffee CEO', 45, footerOffset - 25);
-    
-    // Draw signature line
-    doc.moveTo(30, footerOffset).lineTo(180, footerOffset).strokeColor(TEXT_DARK).lineWidth(0.8).stroke();
-    doc.font('Helvetica-Bold').fontSize(8.5).fillColor(TEXT_DARK).text('Rerendet Coffee CEO', 30, footerOffset + 6);
-    doc.font('Helvetica').fontSize(7.5).fillColor(TEXT_MID).text('Corporate Signatory Authority', 30, footerOffset + 17);
-
-    // Corporate Stamp circle outline (pure vector draw)
-    const stampX = W - 100;
-    const stampY = footerOffset + 10;
-    doc.circle(stampX, stampY, 28).strokeColor('rgba(212, 175, 55, 0.4)').lineWidth(1).stroke();
-    doc.font('Helvetica-Bold').fontSize(6).fillColor('rgba(212, 175, 55, 0.6)')
-       .text('REVENUE DEPT', stampX - 25, stampY - 10, { width: 50, align: 'center' })
-       .text('APPROVED', stampX - 25, stampY + 2, { width: 50, align: 'center' });
-
-    // Page number count footer (dynamic)
+    // 5. Simple minimal footer (no signatory or stamp clutter)
     const pages = doc.bufferedPageRange();
     for (let i = 0; i < pages.count; i++) {
       doc.switchToPage(i);
-      doc.rect(0, H - 40, W, 40).fill(COFFEE_DARK);
-      doc.font('Helvetica-Bold').fontSize(8.5).fillColor(GOLD_BRAND)
-         .text('Thank you for choosing Rerendet Coffee', 30, H - 28);
-      doc.font('Helvetica').fontSize(8).fillColor('rgba(255,255,255,0.7)')
+      doc.moveTo(30, H - 38).lineTo(W - 30, H - 38).strokeColor(BORDER_COLOR).lineWidth(0.6).stroke();
+      doc.font('Helvetica').fontSize(8).fillColor(TEXT_MID)
+         .text('Rerendet Coffee · Nairobi, Kenya · info@rerendetcoffee.com', 30, H - 28);
+      doc.font('Helvetica').fontSize(8).fillColor(TEXT_MID)
          .text(`Page ${i + 1} of ${pages.count}`, W - 100, H - 28, { width: 70, align: 'right' });
     }
 

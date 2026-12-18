@@ -179,34 +179,53 @@ export function AppProvider({ children }) {
   // and causing double-redirect/loop issues during session expiration.
   // ==================== IDLE SESSION MANAGEMENT ====================
   const [isLocked, setIsLocked] = useState(false);
+  const [sessionSecondsLeft, setSessionSecondsLeft] = useState(null);
 
-  // Inactivity timeout threshold: use security settings if set (converted from hours), default to 30 mins
-  const IDLE_TIMEOUT = (publicSettings?.security?.sessionTimeout && Number(publicSettings.security.sessionTimeout) > 0)
+  // Sync with backend SESSION_IDLE_TIMEOUT_MS (15m) so the 60s countdown modal
+  // ALWAYS triggers before the backend hard-expires the admin session.
+  const BACKEND_IDLE_CAP_MS = 15 * 60 * 1000;
+  const WARNING_WINDOW_MS = 60 * 1000; // 60-second countdown inside SessionLock modal
+  const configuredTimeoutMs = (publicSettings?.security?.sessionTimeout && Number(publicSettings.security.sessionTimeout) > 0)
     ? Number(publicSettings.security.sessionTimeout) * 60 * 60 * 1000
-    : 30 * 60 * 1000;
+    : BACKEND_IDLE_CAP_MS;
+  const EFFECTIVE_IDLE_LIMIT_MS = Math.min(configuredTimeoutMs, BACKEND_IDLE_CAP_MS);
+  const IDLE_TIMEOUT = Math.max(60 * 1000, EFFECTIVE_IDLE_LIMIT_MS - WARNING_WINDOW_MS);
+
+  const isAdminSessionUser = useCallback((u) => {
+    if (!u) return false;
+    const roleName = String(u.role || u.userType || '').toLowerCase();
+    return u.userType === 'admin' || ['admin', 'super-admin', 'super_admin', 'owner'].includes(roleName);
+  }, []);
 
   const checkForInactivity = useCallback(() => {
-    // Skip if already showing timeout modal or not logged in
-    if (!user || !token || isLocked) return;
-
-    // ONLY monitor administrators for automatic security timeout. Regular customers driving traffic shouldn't be locked out of their carts.
-    const isAdminUser = user.userType === 'admin' || user.role === 'super-admin' || user.role === 'admin';
-    if (!isAdminUser) return;
+    if (!user || !token || !isAdminSessionUser(user)) {
+      setSessionSecondsLeft(null);
+      return;
+    }
+    if (isLocked) return;
 
     const lastActivityStr = localStorage.getItem('lastActivity');
     if (!lastActivityStr) {
       localStorage.setItem('lastActivity', Date.now().toString());
+      setSessionSecondsLeft(Math.ceil(EFFECTIVE_IDLE_LIMIT_MS / 1000));
       return;
     }
 
     const lastActivity = parseInt(lastActivityStr, 10);
-    const now = Date.now();
+    if (Number.isNaN(lastActivity)) {
+      localStorage.setItem('lastActivity', Date.now().toString());
+      return;
+    }
 
-    if (now - lastActivity > IDLE_TIMEOUT) {
+    const elapsed = Date.now() - lastActivity;
+    const remainingSec = Math.max(0, Math.ceil((EFFECTIVE_IDLE_LIMIT_MS - elapsed) / 1000));
+    setSessionSecondsLeft(remainingSec);
+
+    if (elapsed >= IDLE_TIMEOUT) {
       console.log('🔒 Session countdown triggered due to inactivity');
       setIsLocked(true);
     }
-  }, [user, token, isLocked, IDLE_TIMEOUT]);
+  }, [user, token, isLocked, IDLE_TIMEOUT, EFFECTIVE_IDLE_LIMIT_MS, isAdminSessionUser]);
 
   const updateActivity = useCallback(() => {
     // Only update if countdown is not active
@@ -215,12 +234,14 @@ export function AppProvider({ children }) {
     }
   }, [isLocked]);
 
-  // Unlock session (extend session & dismiss countdown modal)
+  // Unlock session (extend session, refresh server activity, & dismiss countdown modal)
   const unlockSession = useCallback(() => {
     setIsLocked(false);
-    updateActivity();
     localStorage.setItem('lastActivity', Date.now().toString());
-  }, [updateActivity]);
+    setSessionSecondsLeft(Math.ceil(EFFECTIVE_IDLE_LIMIT_MS / 1000));
+    // Ping backend so AdminSession.lastActivityAt is extended server-side
+    API.get('/auth/me').catch(() => { });
+  }, [EFFECTIVE_IDLE_LIMIT_MS]);
 
   // Expose manual test trigger for verification
   useEffect(() => {
@@ -235,24 +256,28 @@ export function AppProvider({ children }) {
 
   // Effect to track activity
   useEffect(() => {
-    // Events to track
     const events = ['mousedown', 'keydown', 'scroll', 'touchstart'];
 
-    // Throttle the updateActivity call to avoid performance hit
     let timeoutId;
     const handleActivity = () => {
       if (!timeoutId) {
         timeoutId = setTimeout(() => {
           updateActivity();
           timeoutId = null;
-        }, 1000); // Update max once per second
+        }, 1000);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkForInactivity();
       }
     };
 
     if (user && !isLocked) {
       events.forEach(event => window.addEventListener(event, handleActivity));
+      document.addEventListener('visibilitychange', handleVisibilityChange);
 
-      // Initialize if not set
       if (!localStorage.getItem('lastActivity')) {
         updateActivity();
       }
@@ -260,21 +285,24 @@ export function AppProvider({ children }) {
 
     return () => {
       events.forEach(event => window.removeEventListener(event, handleActivity));
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (timeoutId) clearTimeout(timeoutId);
     };
-  }, [user, isLocked, updateActivity]);
+  }, [user, isLocked, updateActivity, checkForInactivity]);
 
-  // Effect to check for inactivity periodically (every 10 seconds)
+  // Effect to check for inactivity every second (drives live header countdown & timely modal trigger)
   useEffect(() => {
-    if (!user || isLocked) return;
+    if (!user || !isAdminSessionUser(user)) {
+      setSessionSecondsLeft(null);
+      return;
+    }
+    if (isLocked) return;
 
-    const interval = setInterval(checkForInactivity, 10000); // Check every 10 seconds
-
-    // Initial check on mount/user change
+    const interval = setInterval(checkForInactivity, 1000);
     checkForInactivity();
 
     return () => clearInterval(interval);
-  }, [user, isLocked, checkForInactivity]);
+  }, [user, isLocked, checkForInactivity, isAdminSessionUser]);
 
   // ==================== NOTIFICATION SYSTEM ====================
   const lastNotifRef = useRef({ key: '', time: 0 });
@@ -893,11 +921,27 @@ export function AppProvider({ children }) {
     }
   }, [setAuth, validateToken, showSuccess, showError]);
 
-  // Verify Admin 2FA Login
-  const verifyAdmin2FA = useCallback(async (email, code) => {
+  // Verify Admin 2FA Login (supports Authenticator TOTP, Backup Code, and Email OTP)
+  const verifyAdmin2FA = useCallback(async (emailOrOptions, maybeCode) => {
     setLoading(true);
     try {
-      const response = await API.post(`/auth/${import.meta.env.VITE_ADMIN_PATH_SEGMENT || 'admin'}/verify-2fa`, { email, code });
+      const payload = typeof emailOrOptions === 'object' && emailOrOptions !== null
+        ? emailOrOptions
+        : { email: emailOrOptions, code: maybeCode, mfaType: 'email' };
+
+      const { email, code, mfaType = 'email', tempToken, useBackupCode = false } = payload;
+
+      let response;
+      if (mfaType === 'totp' && tempToken) {
+        if (useBackupCode) {
+          response = await API.post('/auth/2fa/verify-backup', { tempToken, backupCode: code });
+        } else {
+          response = await API.post('/auth/2fa/verify', { tempToken, code });
+        }
+      } else {
+        response = await API.post(`/auth/${import.meta.env.VITE_ADMIN_PATH_SEGMENT || 'admin'}/verify-2fa`, { email, code });
+      }
+
       const { user: userData, token: authToken } = response.data.data;
 
       if (!validateToken(authToken)) throw new Error('Invalid token received');
@@ -1166,7 +1210,7 @@ export function AppProvider({ children }) {
   // ==================== ROLE CHECKS ====================
 
   const isAdmin = userType === 'admin' || ['admin', 'super-admin', 'super_admin', 'owner', 'fulfillment_staff'].includes(user?.role);
-  const isSuperAdmin = user?.role === 'super-admin' || user?.role === 'super_admin' || user?.role === 'owner';
+  const isSuperAdmin = user?.role === 'super-admin' || user?.role === 'super_admin';
   const isCustomer = !!user; // Every authenticated user has customer store & purchasing capabilities
   const isAuthenticated = !!user && !!token;
 
@@ -1322,9 +1366,9 @@ export function AppProvider({ children }) {
     }
   }, [showSuccess, showError]);
 
-  const resetUserSecurity = useCallback(async (userId, type) => {
+  const resetUserSecurity = useCallback(async (userId, type, password) => {
     try {
-      const response = await apiResetUserSecurity(userId, type);
+      const response = await apiResetUserSecurity(userId, type, password);
       showSuccess(response.data?.message || 'Security reset successful');
       return response.data;
     } catch (error) {
@@ -1693,6 +1737,7 @@ export function AppProvider({ children }) {
     isSuperAdmin,
     isCustomer,
     isLocked,
+    sessionSecondsLeft,
     unlockSession,
 
     // Notification system
@@ -1781,7 +1826,7 @@ export function AppProvider({ children }) {
     fetchAbandonedCheckouts,
     logAbandonedCheckout
   }), [
-    user, token, userType, loading, authLoading, isAuthenticated, isAdmin, isSuperAdmin, isCustomer, isLocked,
+    user, token, userType, loading, authLoading, isAuthenticated, isAdmin, isSuperAdmin, isCustomer, isLocked, sessionSecondsLeft,
     notifications, alert,
     cart, savedForLater, isCartOpen, cartCount, mobileMenuOpen,
     showAuthModal, authView,

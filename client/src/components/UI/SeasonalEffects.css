@@ -1,138 +1,201 @@
-/* SeasonalEffects.css */
+/* SeasonalEffects.css — Realistic Winter Snow & New Year Celebration */
 
 .seasonal-effects-wrapper {
     position: fixed;
-    top: 0;
-    left: 0;
+    inset: 0;
     width: 100vw;
     height: 100vh;
     pointer-events: none;
-    z-index: 9999; /* Ensure it floats above the main page but below modal backdrops */
+    z-index: 9998;
     overflow: hidden;
 }
 
-/* Snowflake Animation */
-.snowflake {
-    position: absolute;
-    top: -20px;
-    background: #ffffff;
-    border-radius: 50%;
-    filter: blur(1px);
-    box-shadow: 0 0 10px rgba(255, 255, 255, 0.8);
-    animation: fall linear infinite;
+.seasonal-snow-canvas,
+.seasonal-confetti-canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 9998;
 }
 
-@keyframes fall {
-    0% {
-        transform: translateY(0) rotate(0deg) translateX(0);
-        opacity: 1;
+/* ══════════════════════════════════════════════════════════════════
+   CHRISTMAS LOGO SANTA HAT (Visible when data-seasonal='christmas')
+   ══════════════════════════════════════════════════════════════════ */
+.xmas-logo-hat {
+    display: none;
+    position: absolute;
+    pointer-events: none;
+    z-index: 25;
+    filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.24));
+    transform-origin: bottom center;
+    animation: xmasHatBob 4.5s ease-in-out infinite;
+}
+
+[data-seasonal='christmas'] .xmas-logo-hat {
+    display: block;
+}
+
+/* Navbar logo hat */
+.xmas-logo-hat--navbar {
+    width: 46px;
+    height: 36px;
+    top: -12px;
+    left: 6px;
+    transform: rotate(-16deg);
+}
+
+.header--scrolled .xmas-logo-hat--navbar {
+    width: 36px;
+    height: 28px;
+    top: -10px;
+    left: 5px;
+}
+
+[data-theme='dark'] .xmas-logo-hat--navbar {
+    width: 36px;
+    height: 29px;
+    top: -14px;
+    left: 8px;
+}
+
+[data-theme='dark'] .header--scrolled .xmas-logo-hat--navbar {
+    width: 28px;
+    height: 23px;
+    top: -11px;
+    left: 6px;
+}
+
+/* Footer logo hat */
+.xmas-logo-hat--footer {
+    width: 48px;
+    height: 38px;
+    top: -16px;
+    left: 8px;
+    transform: rotate(-14deg);
+}
+
+/* Admin sidebar emblem hat */
+.xmas-logo-hat--admin {
+    width: 26px;
+    height: 21px;
+    top: -12px;
+    left: -5px;
+    transform: rotate(-18deg);
+}
+
+@keyframes xmasHatBob {
+    0%, 100% {
+        transform: rotate(-16deg) translateY(0);
     }
     50% {
-        translateX: 15px;
-    }
-    100% {
-        transform: translateY(105vh) rotate(360deg) translateX(-15px);
-        opacity: 0;
+        transform: rotate(-12deg) translateY(-1.5px);
     }
 }
 
-/* Confetti Animation */
-.confetti-particle {
-    position: absolute;
-    top: -20px;
-    animation: confetti-fall ease-in-out infinite;
-}
-
-.confetti-particle.circle {
-    border-radius: 50%;
-}
-
-@keyframes confetti-fall {
-    0% {
-        transform: translateY(0) rotate(0deg);
-        opacity: 1;
-    }
-    100% {
-        transform: translateY(105vh) rotate(720deg);
-        opacity: 0;
-    }
-}
-
-/* Holiday Banner Common Styles */
-.holiday-banner {
-    position: absolute;
-    top: 24px;
+/* ══════════════════════════════════════════════════════════════════
+   SLEEK BOTTOM HOLIDAY TOAST PILL (Lifted slightly above snowbank)
+   ══════════════════════════════════════════════════════════════════ */
+.holiday-toast {
+    position: fixed;
     left: 50%;
+    bottom: 28px;
     transform: translateX(-50%);
-    width: 90%;
-    max-width: 700px;
-    padding: 16px 24px;
-    border-radius: 16px;
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4), inset 0 1px 1px rgba(255, 255, 255, 0.15);
+    z-index: 10002;
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    max-width: min(640px, calc(100vw - 24px));
+    padding: 10px 14px 10px 18px;
+    border-radius: 14px;
+    background: rgba(15, 23, 42, 0.9);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(212, 163, 89, 0.35);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+    color: #F8FAFC;
+    animation: holidayToastIn 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.holiday-toast--xmas {
+    border-color: rgba(248, 250, 252, 0.28);
+}
+
+.holiday-toast-body {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    text-align: center;
-    gap: 8px;
-    pointer-events: auto; /* Allow users to click banner actions */
-    animation: slideInDown 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    gap: 2px;
+    min-width: 0;
 }
 
-/* Christmas Theme Crimson Styling */
-.christmas-banner {
-    background: linear-gradient(135deg, rgba(139, 0, 0, 0.95), rgba(34, 139, 34, 0.95));
-}
-
-/* New Year Theme Sleek Gold-Carbon Styling */
-.newyear-banner {
-    background: linear-gradient(135deg, rgba(18, 18, 22, 0.96), rgba(44, 34, 14, 0.96));
-    border: 1px solid rgba(212, 175, 55, 0.25);
-    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.5), 0 0 15px rgba(212, 175, 55, 0.1), inset 0 1px 1px rgba(255, 255, 255, 0.1);
-}
-
-.banner-accent-gold {
-    font-size: 0.75rem;
+.holiday-toast-eyebrow {
+    font-size: 0.66rem;
     font-weight: 800;
-    letter-spacing: 2.5px;
-    color: #FFD700;
-    text-transform: uppercase;
-    text-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
+    letter-spacing: 0.14em;
+    color: #D4AF37;
 }
 
-.banner-message {
-    font-size: 0.85rem;
-    line-height: 1.5;
-    color: #ffffff;
-    font-weight: 500;
-    font-family: var(--font-body);
+.holiday-toast-text {
+    font-size: 0.82rem;
+    color: #E2E8F0;
+    line-height: 1.35;
 }
 
-.banner-actions {
-    margin-top: 4px;
+.holiday-toast-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
 }
 
-.promo-code {
-    font-size: 0.8rem;
-    background: rgba(255, 255, 255, 0.12);
-    padding: 6px 12px;
+.holiday-code-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 11px;
     border-radius: 8px;
-    color: #ffffff;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.1);
+    background: rgba(212, 163, 89, 0.16);
+    border: 1px solid rgba(212, 163, 89, 0.45);
+    color: #FDE68A;
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    cursor: pointer;
+    transition: background 0.18s ease, transform 0.15s ease;
 }
 
-.promo-code strong {
-    color: #FFD700;
-    letter-spacing: 0.5px;
+.holiday-code-btn:hover {
+    background: rgba(212, 163, 89, 0.28);
+    transform: translateY(-1px);
 }
 
-/* Animations */
-@keyframes slideInDown {
+.holiday-close-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #CBD5E1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.72rem;
+    cursor: pointer;
+    transition: background 0.18s ease, color 0.18s ease;
+}
+
+.holiday-close-btn:hover {
+    background: rgba(255, 255, 255, 0.18);
+    color: #FFFFFF;
+}
+
+@keyframes holidayToastIn {
     from {
-        transform: translate(-50%, -50px);
+        transform: translate(-50%, 24px);
         opacity: 0;
     }
     to {
@@ -141,25 +204,22 @@
     }
 }
 
-.banner-close-btn {
-    position: absolute;
-    top: 10px;
-    right: 12px;
-    background: rgba(255, 255, 255, 0.15);
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    border-radius: 50%;
-    width: 26px;
-    height: 26px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #ffffff;
-    font-size: 0.75rem;
-    cursor: pointer;
-    transition: all 0.2s ease;
+@media (max-width: 768px) {
+    .holiday-toast {
+        bottom: 20px;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        padding: 12px 14px;
+    }
+
+    .holiday-toast-actions {
+        justify-content: space-between;
+    }
 }
 
-.banner-close-btn:hover {
-    background: rgba(255, 255, 255, 0.35);
-    transform: scale(1.1);
+@media (prefers-reduced-motion: reduce) {
+    .xmas-logo-hat {
+        animation: none !important;
+    }
 }

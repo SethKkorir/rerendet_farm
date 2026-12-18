@@ -47,11 +47,8 @@ const ReportsManagement = () => {
         try {
           setUsersLoading(true);
           const res = await getAdminUsers({ limit: 100 });
-          if (res.data && res.data.users) {
-            setUsers(res.data.users);
-          } else if (res.users) {
-            setUsers(res.users);
-          }
+          const list = res?.data?.data?.users || res?.data?.users || res?.users || [];
+          setUsers(Array.isArray(list) ? list : []);
         } catch (err) {
           console.error('Fetch admin users failed:', err);
           showNotification('Failed to fetch customer list', 'error');

@@ -35,6 +35,7 @@ import {
   setup2FA,
   confirm2FASetup,
   disable2FA,
+  regenerateBackupCodes,
   verify2FATOTP,
   verify2FABackup,
   getActiveCustomerSessions,
@@ -203,6 +204,7 @@ router.delete('/sessions/:jti', protect, revokeCustomerSession);
 router.post('/2fa/setup', protect, setup2FA);
 router.post('/2fa/confirm', protect, confirm2FASetup);
 router.post('/2fa/disable', protect, requireRecentReauth, disable2FA);
+router.post('/2fa/regenerate-backup-codes', protect, requireRecentReauth, regenerateBackupCodes);
 
 // Cart Routes
 router.get('/cart', protect, getCart);
